@@ -55,15 +55,18 @@ export function buildWorkBuddyAcpArgs(): string[] {
 }
 
 export function buildWorkBuddyAcpCommand(): AcpCommand {
-  return {
-    file: resolveWorkBuddyCliPath(),
-    args: buildWorkBuddyAcpArgs(),
-    env: {
-      // 桌面应用只随附 lite 构建（codebuddy-lite-wb.mjs）；不置位时启动器
-      // 会去加载应用内不存在的 headless 构建。
-      CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1",
-    },
+  const args = buildWorkBuddyAcpArgs();
+  const env = {
+    // 桌面应用只随附 lite 构建（codebuddy-lite-wb.mjs）；不置位时启动器
+    // 会去加载应用内不存在的 headless 构建。
+    CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1",
   };
+  if (os.platform() === "win32") {
+    // .cmd 不能直接 spawn，与 codebuddy/dsh 的 Windows 处理一致地包一层
+    // cmd.exe（该分支未在本机实测，macOS 为已验证平台）。
+    return { file: "cmd.exe", args: ["/d", "/s", "/c", resolveWorkBuddyCliPath(), ...args], env };
+  }
+  return { file: resolveWorkBuddyCliPath(), args, env };
 }
 
 /**
