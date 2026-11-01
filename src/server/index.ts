@@ -716,7 +716,7 @@ function parseSupervisorConfig(input: { runtime?: unknown; model?: unknown }):
   if (typeof input.model !== "object" || Array.isArray(input.model)) {
     return { error: "监工模型配置格式不正确。" };
   }
-  const model = input.model as { preferredModelId?: unknown; runtimeKind?: unknown };
+  const model = input.model as { preferredModelId?: unknown; preferredReasoningValue?: unknown; runtimeKind?: unknown };
   if (model.runtimeKind !== undefined && !isAgentRuntimeKind(model.runtimeKind)) {
     return { error: "监工模型配置格式不正确。" };
   }
@@ -725,17 +725,32 @@ function parseSupervisorConfig(input: { runtime?: unknown; model?: unknown }):
     && typeof model.preferredModelId !== "string") {
     return { error: "监工模型配置格式不正确。" };
   }
+  if (model.preferredReasoningValue !== undefined
+    && model.preferredReasoningValue !== null
+    && typeof model.preferredReasoningValue !== "string") {
+    return { error: "监工模型配置格式不正确。" };
+  }
   const preferredModelId = typeof model.preferredModelId === "string"
     ? model.preferredModelId.trim()
     : "";
   if (preferredModelId.length > 512) {
     return { error: "监工模型标识过长。" };
   }
-  if (!preferredModelId) return { config: { runtime } };
+  const preferredReasoningValue = typeof model.preferredReasoningValue === "string"
+    ? model.preferredReasoningValue.trim()
+    : "";
+  if (preferredReasoningValue.length > 512) {
+    return { error: "监工思考强度标识过长。" };
+  }
+  if (!preferredModelId && !preferredReasoningValue) return { config: { runtime } };
   return {
     config: {
       runtime,
-      model: { preferredModelId, runtimeKind: isAgentRuntimeKind(model.runtimeKind) ? model.runtimeKind : runtime },
+      model: {
+        ...(preferredModelId ? { preferredModelId } : {}),
+        ...(preferredReasoningValue ? { preferredReasoningValue } : {}),
+        runtimeKind: isAgentRuntimeKind(model.runtimeKind) ? model.runtimeKind : runtime,
+      },
     },
   };
 }

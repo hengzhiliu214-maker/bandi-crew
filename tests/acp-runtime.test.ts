@@ -686,6 +686,209 @@ test("probes model options without prompting and destroys the temporary connecti
   assert.ok(fake.calls.some((call) => call.startsWith("destroy:")));
 });
 
+// ---- 思考强度：标准配置项（CodeBuddy thought_level / dsh reasoning_effort） ----
+
+function thoughtLevelOption(overrides: {
+  currentValue?: string;
+  options?: SessionConfigSelectOptions;
+  category?: string;
+} = {}): SessionConfigOption {
+  return {
+    id: "thought_level",
+    name: "Thought Level",
+    type: "select",
+    category: overrides.category ?? "thought_level",
+    currentValue: overrides.currentValue ?? "enabled",
+    options: overrides.options ?? [
+      { value: "enabled", name: "Enabled" },
+      { value: "high", name: "High" },
+    ],
+  };
+}
+
+function reasoningEffortOption(overrides: {
+  currentValue?: string;
+} = {}): SessionConfigOption {
+  return {
+    id: "reasoning_effort",
+    name: "Reasoning Effort",
+    type: "select",
+    category: "reasoning_effort",
+    currentValue: overrides.currentValue ?? "high",
+    options: [
+      { value: "off", name: "Off" },
+      { value: "low", name: "Low" },
+      { value: "high", name: "High" },
+      { value: "max", name: "Max" },
+    ],
+  };
+}
+
+const dshDefinition: AcpRuntimeDefinition = {
+  kind: "dsh",
+  displayName: "Fake dsh",
+  buildCommand: () => ({ file: "fake-acp", args: [] }),
+};
+
+test("probe snapshot carries CodeBuddy thought_level choices without a current value", async () => {
+  const fake = fakeConnector({
+    sessionConfigOptions: [modelOption(), thoughtLevelOption({ currentValue: "high" })],
+  });
+  const snapshot = await probeAcpModelState(
+    definition,
+    { agentId: "developer", cwd: "D:/workspace" },
+    fake.connector,
+  );
+  assert.equal(snapshot?.reasoning?.configId, "thought_level");
+  assert.deepEqual(snapshot?.reasoning?.choices, [
+    { value: "enabled", name: "Enabled" },
+    { value: "high", name: "High" },
+  ]);
+  assert.equal(snapshot?.reasoning?.currentValue, undefined, "探测会话不得伪造员工当前思考强度");
+  assert.equal(snapshot?.reasoning?.currentValueSource, "probe");
+});
+
+test("probe snapshot carries dsh reasoning_effort choices", async () => {
+  const fake = fakeConnector({
+    sessionConfigOptions: [reasoningEffortOption()],
+  });
+  const snapshot = await probeAcpModelState(
+    dshDefinition,
+    { agentId: "developer", cwd: "D:/workspace" },
+    fake.connector,
+  );
+  assert.equal(snapshot?.reasoning?.configId, "reasoning_effort");
+  assert.deepEqual(
+    snapshot?.reasoning?.choices.map((choice) => choice.value),
+    ["off", "low", "high", "max"],
+  );
+});
+
+test("reasoning snapshot ignores non-allowlisted selects and mismatched categories", async () => {
+  const fake = fakeConnector({
+    sessionConfigOptions: [
+      modelOption(),
+      {
+        id: "sandbox",
+        name: "Sandbox",
+        type: "select",
+        category: "sandbox",
+        currentValue: "true",
+        options: [
+          { value: "true", name: "On" },
+          { value: "false", name: "Off" },
+        ],
+      } satisfies SessionConfigOption,
+      // id 对但 category 不对：不得当作思考强度。
+      thoughtLevelOption({ category: "mode" }),
+    ],
+  });
+  const snapshot = await probeAcpModelState(
+    definition,
+    { agentId: "developer", cwd: "D:/workspace" },
+    fake.connector,
+  );
+  assert.equal(snapshot?.reasoning, undefined);
+});
+
+test("applies reasoning after the model, before the prompt", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption(), thoughtLevelOption({ currentValue: "enabled" })],
+    setConfigOptionConfigOptions: [modelOption({ currentValue: "model-b" }), thoughtLevelOption({ currentValue: "enabled" })],
+  });
+  const notices: string[] = [];
+  const handle = runAcp(
+    runOptions({
+      preferredModelId: "model-b",
+      preferredReasoningValue: "high",
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    definition,
+    fake.connector,
+  );
+  await handle.result;
+
+  const modelSet = "session/set_config_option:fake-session:model:model-b";
+  const reasoningSet = "session/set_config_option:fake-session:thought_level:high";
+  assert.ok(fake.calls.includes(modelSet), `missing model set in: ${fake.calls.join(", ")}`);
+  assert.ok(fake.calls.includes(reasoningSet), `missing reasoning set in: ${fake.calls.join(", ")}`);
+  assert.ok(fake.calls.indexOf(modelSet) < fake.calls.indexOf(reasoningSet), "模型必须先于思考强度下发");
+  assert.ok(fake.calls.indexOf(reasoningSet) < fake.calls.indexOf("session/prompt:fake-session"));
+  assert.ok(notices.some((text) => text.includes("思考强度已切换为 High")));
+});
+
+test("reasoning dropped by the post-model options is never silently substituted", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [
+      modelOption(),
+      thoughtLevelOption({ currentValue: "high" }),
+    ],
+    // 模型切换后 thought_level 只剩 high：偏好 enabled 已失效。
+    setConfigOptionConfigOptions: [
+      modelOption({ currentValue: "model-b" }),
+      thoughtLevelOption({ currentValue: "high", options: [{ value: "high", name: "High" }] }),
+    ],
+  });
+  const notices: string[] = [];
+  const handle = runAcp(
+    runOptions({
+      preferredModelId: "model-b",
+      preferredReasoningValue: "enabled",
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    definition,
+    fake.connector,
+  );
+  const answer = await handle.result;
+
+  assert.equal(answer, "hello");
+  assert.ok(fake.calls.includes("session/set_config_option:fake-session:model:model-b"));
+  assert.ok(!fake.calls.some((call) => call.includes("thought_level")), "失效偏好不得下发任何思考强度设置");
+  assert.ok(notices.some((text) => text.includes("首选思考强度 enabled 当前不可用") && text.includes("未做替换")));
+});
+
+test("no reasoning preference means no reasoning set call", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption(), thoughtLevelOption()],
+  });
+  const handle = runAcp(runOptions({ preferredModelId: "model-b" }), definition, fake.connector);
+  await handle.result;
+  assert.ok(!fake.calls.some((call) => call.includes("thought_level")));
+});
+
+test("reasoning already at the preferred value is not re-sent", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption(), thoughtLevelOption({ currentValue: "high" })],
+  });
+  const handle = runAcp(runOptions({ preferredReasoningValue: "high" }), definition, fake.connector);
+  await handle.result;
+  assert.ok(!fake.calls.some((call) => call.startsWith("session/set_config_option:")));
+});
+
+test("a failed reasoning switch only warns and never fails the run", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption(), thoughtLevelOption()],
+    setConfigOptionError: new Error("config backend offline"),
+  });
+  const notices: string[] = [];
+  const handle = runAcp(
+    runOptions({
+      preferredReasoningValue: "high",
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    definition,
+    fake.connector,
+  );
+  const answer = await handle.result;
+  assert.equal(answer, "hello");
+  assert.ok(notices.some((text) => text.includes("思考强度切换失败") && text.includes("config backend offline")));
+});
+
 // ---- issue #160 收尾：斜杠命令主动探测（“输入 / 无反应”的冷启动修复） ----
 
 test("probes slash commands without prompting and keeps the latest announcement", async () => {

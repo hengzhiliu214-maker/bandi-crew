@@ -44,6 +44,7 @@ import type {
   AgentId,
   AgentModelChoice,
   AgentModelStateSnapshot,
+  AgentReasoningStateSnapshot,
   AgentRuntimeKind,
   MessageAttachment,
 } from "../shared/types.ts";
@@ -690,6 +691,43 @@ async function restoreOrRecoverSession(
 }
 
 /**
+ * 已核实的思考强度配置项（按 runtime 限定语义）：只有 id 与 category 同时命中
+ * 才被认作思考强度。category 只是显示元数据，不是权限分类；sandbox、mode、
+ * multitask 等其他 select 永远不会被当作思考强度持久化或重放。value 集合与
+ * 名称一律以 runtime 实际返回为准，不做跨 runtime 的同义转换。
+ */
+const REASONING_CONFIG_OPTIONS: Partial<Record<AgentRuntimeKind, { id: string; category: string }>> = {
+  codebuddy: { id: "thought_level", category: "thought_level" },
+  dsh: { id: "reasoning_effort", category: "reasoning_effort" },
+};
+
+/**
+ * 从 runtime 返回的 config options 中抽取思考强度快照。runtime 未提供已核实
+ * 的思考强度配置项时返回 undefined（快照不带 reasoning 字段，UI 不展示该组）。
+ */
+export function toReasoningSnapshot(
+  configOptions: Array<SessionConfigOption> | null | undefined,
+  definition: AcpRuntimeDefinition,
+  currentValueSource: "probe" | "session" = "session",
+): AgentReasoningStateSnapshot | undefined {
+  if (!configOptions) return undefined;
+  const expected = REASONING_CONFIG_OPTIONS[definition.kind];
+  if (!expected) return undefined;
+  const option = configOptions.find(
+    (candidate): candidate is Extract<SessionConfigOption, { type: "select" }> =>
+      candidate.type === "select" && candidate.id === expected.id && candidate.category === expected.category,
+  );
+  if (!option) return undefined;
+  return {
+    configId: option.id,
+    choices: flattenModelChoices(option.options),
+    currentValue: currentValueSource === "session" ? option.currentValue : undefined,
+    currentValueSource,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
  * 从 runtime 返回的 config options 中抽取模型选择快照（issue #142）。只认
  * category 为 "model" 的 select 选项；configOptions 缺失（runtime 未返回配置）
  * 时返回 null，不产生快照。runtime 返回了配置但没有模型选项时给出空列表，
@@ -706,6 +744,7 @@ export function toModelSnapshot(
     (option): option is Extract<SessionConfigOption, { type: "select" }> =>
       option.type === "select" && option.category === "model",
   );
+  const reasoning = toReasoningSnapshot(configOptions, definition, currentValueSource);
   return {
     agentId: options.agentId,
     runtimeKind: definition.kind,
@@ -713,6 +752,7 @@ export function toModelSnapshot(
     choices: modelOption ? flattenModelChoices(modelOption.options) : [],
     currentValue: currentValueSource === "session" ? modelOption?.currentValue : undefined,
     currentValueSource,
+    ...(reasoning ? { reasoning } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -742,6 +782,9 @@ function modelLabel(snapshot: { choices: AgentModelChoice[] }, value: string): s
  *
  * 池复用捷径（hasSession 命中，本次没有响应可读）没有新快照，改用上一次运行
  * 的快照（lastSessionConfig）无条件幂等下发 set_config_option。
+ *
+ * 模型之后再处理思考强度（applyPreferredReasoning）：强度偏好的校验依据是
+ * 模型切换响应携带的最新 config options，因为可选强度可能随模型变化。
  */
 async function applyPreferredModel(
   connection: AcpConnection,
@@ -752,25 +795,89 @@ async function applyPreferredModel(
 ): Promise<void> {
   const snapshot = toModelSnapshot(configOptions, options, definition);
   if (snapshot) options.onSessionConfig?.(snapshot);
+  let latestConfigOptions = configOptions;
   const preferred = options.preferredModelId?.trim();
+  if (preferred) {
+    const last = options.lastSessionConfig;
+    const reference =
+      snapshot
+      ?? (last && last.runtimeKind === definition.kind && last.agentId === options.agentId ? last : null);
+    if (reference && reference.configId && reference.choices.length > 0) {
+      if (reference.currentValue === preferred) {
+        // 已是首选模型，无需下发。
+      } else if (!reference.choices.some((choice) => choice.value === preferred)) {
+        const current = reference.currentValue ? modelLabel(reference, reference.currentValue) : "默认模型";
+        emitModelNotice(
+          options,
+          `${definition.displayName} 首选模型 ${modelLabel(reference, preferred)} 当前不可用，继续使用 ${current}。`,
+        );
+      } else {
+        try {
+          const response = await connection.setConfigOption({
+            sessionId,
+            configId: reference.configId,
+            value: preferred,
+          });
+          latestConfigOptions = response.configOptions ?? latestConfigOptions;
+          const updated = toModelSnapshot(response.configOptions, options, definition);
+          if (updated) options.onSessionConfig?.(updated);
+          emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(updated ?? reference, preferred)}。`);
+        } catch (error) {
+          emitModelNotice(
+            options,
+            `${definition.displayName} 模型切换失败（${summarizeRestoreFailure(error)}），继续使用当前模型。`,
+          );
+        }
+      }
+    }
+  }
+  await applyPreferredReasoning(connection, sessionId, options, definition, latestConfigOptions);
+}
+
+/**
+ * 应用员工首选思考强度（在模型之后调用）。合同：
+ * - 以目标会话的实时 config options 为准；本次有响应时只认响应里的选项，
+ *   池复用无响应时才回退 lastSessionConfig 的思考强度快照；
+ * - 偏好为空即跟随运行时默认，不下发、不落盘为偏好；
+ * - 偏好不在最新选项内时明确提示「当前不可用、未做替换」，绝不静默换档，
+ *   也不谎称已应用；命中且与当前值不同才下发 set_config_option；
+ * - 恢复会话每回合都会重走本函数，等于每次都重新校验。
+ */
+async function applyPreferredReasoning(
+  connection: AcpConnection,
+  sessionId: string,
+  options: AcpRunOptions,
+  definition: AcpRuntimeDefinition,
+  configOptions: Array<SessionConfigOption> | null | undefined,
+): Promise<void> {
+  const preferred = options.preferredReasoningValue?.trim();
   if (!preferred) return;
-
-  const last = options.lastSessionConfig;
-  const reference =
-    snapshot
-    ?? (last && last.runtimeKind === definition.kind && last.agentId === options.agentId ? last : null);
-  if (!reference || !reference.configId || reference.choices.length === 0) return;
-
-  if (reference.currentValue === preferred) return;
-  if (!reference.choices.some((choice) => choice.value === preferred)) {
-    const current = reference.currentValue ? modelLabel(reference, reference.currentValue) : "默认模型";
+  if (!REASONING_CONFIG_OPTIONS[definition.kind]) return;
+  let reference: AgentReasoningStateSnapshot | undefined;
+  if (configOptions) {
+    reference = toReasoningSnapshot(configOptions, definition);
+  } else {
+    const last = options.lastSessionConfig;
+    if (last && last.runtimeKind === definition.kind && last.agentId === options.agentId) {
+      reference = last.reasoning;
+    }
+  }
+  if (!reference || reference.choices.length === 0) {
     emitModelNotice(
       options,
-      `${definition.displayName} 首选模型 ${modelLabel(reference, preferred)} 当前不可用，继续使用 ${current}。`,
+      `${definition.displayName} 首选思考强度当前不可用（运行时未提供该选项），未做替换，继续使用当前设置。`,
     );
     return;
   }
-
+  if (reference.currentValue === preferred) return;
+  if (!reference.choices.some((choice) => choice.value === preferred)) {
+    const current = reference.currentValue ? modelLabel(reference, reference.currentValue) : "运行时默认";
+    emitModelNotice(
+      options,
+      `${definition.displayName} 首选思考强度 ${preferred} 当前不可用，继续使用 ${current}，未做替换。`,
+    );
+    return;
+  }
   try {
     const response = await connection.setConfigOption({
       sessionId,
@@ -779,11 +886,14 @@ async function applyPreferredModel(
     });
     const updated = toModelSnapshot(response.configOptions, options, definition);
     if (updated) options.onSessionConfig?.(updated);
-    emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(updated ?? reference, preferred)}。`);
+    emitModelNotice(
+      options,
+      `${definition.displayName} 思考强度已切换为 ${modelLabel(updated?.reasoning ?? reference, preferred)}。`,
+    );
   } catch (error) {
     emitModelNotice(
       options,
-      `${definition.displayName} 模型切换失败（${summarizeRestoreFailure(error)}），继续使用当前模型。`,
+      `${definition.displayName} 思考强度切换失败（${summarizeRestoreFailure(error)}），继续使用当前设置。`,
     );
   }
 }
