@@ -182,11 +182,26 @@ async function probeConfiguredAgentModels(
         const storageKey = isSupervisor ? supervisorStorageKey(targetConversationId!) : target.id;
         const previous = existing[storageKey];
         const hasSessionValue = previous?.runtimeKind === runtimeKind && previous.currentValueSource === "session";
+        // 探针只是预览（Dot 0055 合同）：已有会话确认状态时，探针写回不得
+        // 覆盖会话已确认的思考强度当前值，也不得把变体快照降级回基础
+        // 模型形态——两处都与 currentValue 一样以会话值为准（复核 P1/P2）。
+        const reasoning = hasSessionValue && previous.reasoning && snapshot.reasoning?.configId === previous.reasoning.configId
+          ? { ...snapshot.reasoning, currentValue: previous.reasoning.currentValue, currentValueSource: "session" as const }
+          : hasSessionValue && previous.reasoning && !snapshot.reasoning
+            ? previous.reasoning
+            : snapshot.reasoning;
+        const keepVariant = hasSessionValue &&
+          previous.modelApplyPath === "session_model" &&
+          snapshot.modelApplyPath !== "session_model";
         const targetSnapshot = {
           ...snapshot,
           agentId: target.id,
           currentValue: hasSessionValue ? previous.currentValue : undefined,
           currentValueSource: hasSessionValue ? "session" as const : "probe" as const,
+          ...(reasoning ? { reasoning } : {}),
+          ...(keepVariant
+            ? { choices: previous.choices, configId: previous.configId, modelApplyPath: "session_model" as const }
+            : {}),
         };
         agentModelStateStore.update(workspaceId, targetSnapshot, storageKey);
         sseHub.publish({
