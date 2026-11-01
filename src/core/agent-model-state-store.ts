@@ -93,6 +93,7 @@ function isAgentModelStateSnapshot(storageKey: string, value: unknown): value is
     && typeof (choice as Record<string, unknown>).name === "string"
   ))) return false;
   if (snapshot.currentValueSource !== undefined && snapshot.currentValueSource !== "probe" && snapshot.currentValueSource !== "session") return false;
+  if (snapshot.modelApplyPath !== undefined && snapshot.modelApplyPath !== "config_option" && snapshot.modelApplyPath !== "session_model") return false;
   if (snapshot.reasoning !== undefined && !isAgentReasoningStateSnapshot(snapshot.reasoning)) return false;
   return snapshot.currentValue === undefined || typeof snapshot.currentValue === "string";
 }

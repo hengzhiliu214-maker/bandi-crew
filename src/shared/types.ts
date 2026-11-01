@@ -200,6 +200,13 @@ export type AgentModelStateSnapshot = {
   currentValueSource?: "probe" | "session";
   /** 思考强度快照（仅已核实提供该配置项的 runtime 附带）。 */
   reasoning?: AgentReasoningStateSnapshot;
+  /**
+   * 模型下发路径。缺省（undefined）为 config_option：经 session config 的
+   * model 选项下发；"session_model" 表示 choices 是带思考强度的变体
+   * modelId（如 Codex 的 gpt-5.6-terra[high]），只能经 legacy
+   * session/set_model 下发，两条路径不得混用或互相覆盖。
+   */
+  modelApplyPath?: "config_option" | "session_model";
   updatedAt: string;
 };
 

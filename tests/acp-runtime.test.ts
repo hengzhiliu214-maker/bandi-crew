@@ -13,10 +13,12 @@ import type {
 
 import {
   CANCEL_GRACE_MS,
+  legacyModelStateOf,
   probeAcpCommands,
   probeAcpModelState,
   runAcp,
   spawnAcpConnection,
+  toModelSnapshot,
   type AcpConnection,
   type AcpConnector,
   type AcpRuntimeDefinition,
@@ -52,6 +54,10 @@ type FakeConnectionControls = {
   capabilities?: AgentCapabilities;
   /** issue #160：让 newSession 挂起，模拟 session/new 响应前的创建窗口。 */
   hangNewSession?: boolean;
+  /** B：session/new 响应携带的 legacy models 状态（Codex 变体）。 */
+  sessionModels?: unknown;
+  setModelError?: Error;
+  omitSetModel?: boolean;
 };
 
 function fakeConnector(controls: FakeConnectionControls = {}) {
@@ -93,6 +99,7 @@ function fakeConnector(controls: FakeConnectionControls = {}) {
         return {
           sessionId: connectionSpawn === 1 ? "fake-session" : `fake-session-${connectionSpawn}`,
           ...(controls.sessionConfigOptions ? { configOptions: controls.sessionConfigOptions } : {}),
+          ...(controls.sessionModels ? { models: controls.sessionModels } : {}),
         };
       },
       async loadSession(request) {
@@ -114,6 +121,10 @@ function fakeConnector(controls: FakeConnectionControls = {}) {
         if (controls.setConfigOptionPending) return new Promise<SetSessionConfigOptionResponse>(() => {});
         const configOptions = controls.setConfigOptionConfigOptions ?? controls.sessionConfigOptions ?? [];
         return { configOptions } satisfies SetSessionConfigOptionResponse;
+      },
+      async setModel(request) {
+        calls.push(`session/set_model:${request.sessionId}:${request.modelId}`);
+        if (controls.setModelError) throw controls.setModelError;
       },
       prompt(request: { sessionId: string; prompt?: unknown }) {
         calls.push(`session/prompt:${request.sessionId}`);
@@ -144,6 +155,7 @@ function fakeConnector(controls: FakeConnectionControls = {}) {
         calls.push(`destroy:${connectionSpawn}`);
       },
     };
+    if (controls.omitSetModel) delete connection.setModel;
     return connection;
   };
   return {
@@ -887,6 +899,151 @@ test("a failed reasoning switch only warns and never fails the run", async () =>
   const answer = await handle.result;
   assert.equal(answer, "hello");
   assert.ok(notices.some((text) => text.includes("思考强度切换失败") && text.includes("config backend offline")));
+});
+
+const codexDefinition: AcpRuntimeDefinition = {
+  kind: "codex",
+  displayName: "Fake Codex",
+  buildCommand: () => ({ file: "fake-acp", args: [] }),
+};
+
+const variantModels = {
+  currentModelId: "gpt-6.1-terra[xhigh]",
+  availableModels: [
+    { modelId: "gpt-6.1-terra[xhigh]", name: "GPT-6.1 Terra (Extra High)" },
+    { modelId: "gpt-5.6-terra[high]", name: "GPT-5.6 Terra (High)" },
+    { modelId: "gpt-5.6-terra[medium]", name: "GPT-5.6 Terra (Medium)" },
+  ],
+};
+
+test("legacyModelStateOf parses variant models and rejects junk", () => {
+  assert.equal(legacyModelStateOf(null), undefined);
+  assert.equal(legacyModelStateOf({ models: { availableModels: [] } }), undefined);
+  assert.equal(legacyModelStateOf({ models: { availableModels: [{ name: "x" }] } }), undefined);
+  const parsed = legacyModelStateOf({ models: variantModels });
+  assert.equal(parsed?.currentModelId, "gpt-6.1-terra[xhigh]");
+  assert.equal(parsed?.availableModels.length, 3);
+});
+
+test("probe snapshot uses Codex variant models as the model list", async () => {
+  const fake = fakeConnector({
+    sessionConfigOptions: [modelOption()],
+    sessionModels: variantModels,
+  });
+  const snapshot = await probeAcpModelState(
+    codexDefinition,
+    { agentId: "developer", cwd: "D:/workspace" },
+    fake.connector,
+  );
+  assert.equal(snapshot?.modelApplyPath, "session_model");
+  assert.deepEqual(
+    snapshot?.choices.map((choice) => choice.value),
+    ["gpt-6.1-terra[xhigh]", "gpt-5.6-terra[high]", "gpt-5.6-terra[medium]"],
+  );
+  assert.equal(snapshot?.currentValue, undefined, "探测会话不得伪造员工当前变体");
+});
+
+test("variant preference is applied only via session/set_model", async () => {
+  const snapshots: AgentModelStateSnapshot[] = [];
+  const notices: string[] = [];
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption()],
+    sessionModels: variantModels,
+  });
+  const handle = runAcp(
+    runOptions({
+      preferredModelId: "gpt-5.6-terra[high]",
+      onSessionConfig: (snapshot: AgentModelStateSnapshot) => { snapshots.push(snapshot); },
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    codexDefinition,
+    fake.connector,
+  );
+  const answer = await handle.result;
+  assert.equal(answer, "hello");
+  assert.ok(fake.calls.includes("session/set_model:fake-session:gpt-5.6-terra[high]"), `calls: ${fake.calls.join(", ")}`);
+  assert.ok(!fake.calls.some((call) => call.includes("set_config_option")), "变体路径不得再走 config option 下发");
+  const last = snapshots[snapshots.length - 1];
+  assert.equal(last?.modelApplyPath, "session_model");
+  assert.equal(last?.currentValue, "gpt-5.6-terra[high]");
+  assert.ok(notices.some((text) => text.includes("模型已切换为 GPT-5.6 Terra (High)")));
+});
+
+test("a base model id outside the variant list is reported, never sent anywhere", async () => {
+  const notices: string[] = [];
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption()],
+    sessionModels: variantModels,
+  });
+  const handle = runAcp(
+    runOptions({
+      preferredModelId: "model-b",
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    codexDefinition,
+    fake.connector,
+  );
+  await handle.result;
+  assert.ok(!fake.calls.some((call) => call.includes("set_model:")), `calls: ${fake.calls.join(", ")}`);
+  assert.ok(!fake.calls.some((call) => call.includes("set_config_option")), "基础 id 不得经 config 路径偷下发");
+  assert.ok(notices.some((text) => text.includes("未在当前变体清单内") && text.includes("未做替换")));
+});
+
+test("variant already in effect is not re-sent", async () => {
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption()],
+    sessionModels: { ...variantModels, currentModelId: "gpt-5.6-terra[high]" },
+  });
+  const handle = runAcp(runOptions({ preferredModelId: "gpt-5.6-terra[high]" }), codexDefinition, fake.connector);
+  await handle.result;
+  assert.ok(!fake.calls.some((call) => call.includes("set_model:")));
+});
+
+test("missing setModel support is reported instead of falling back", async () => {
+  const notices: string[] = [];
+  const fake = fakeConnector({
+    answerText: "hello",
+    sessionConfigOptions: [modelOption()],
+    sessionModels: variantModels,
+    omitSetModel: true,
+  });
+  const handle = runAcp(
+    runOptions({
+      preferredModelId: "gpt-5.6-terra[high]",
+      onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
+    }),
+    codexDefinition,
+    fake.connector,
+  );
+  const answer = await handle.result;
+  assert.equal(answer, "hello");
+  assert.ok(notices.some((text) => text.includes("不支持变体模型下发")));
+  assert.ok(!fake.calls.some((call) => call.includes("set_config_option")));
+});
+
+test("config-option snapshots never clobber a variant snapshot (carry-over)", () => {
+  const options = runOptions({
+    lastSessionConfig: {
+      agentId: "developer",
+      runtimeKind: "codex",
+      configId: "model",
+      choices: variantModels.availableModels.map((entry) => ({ value: entry.modelId, name: entry.name })),
+      currentValue: "gpt-5.6-terra[high]",
+      currentValueSource: "session",
+      modelApplyPath: "session_model",
+      updatedAt: new Date().toISOString(),
+    },
+  });
+  const snapshot = toModelSnapshot([modelOption()], options, codexDefinition);
+  assert.equal(snapshot?.modelApplyPath, "session_model");
+  assert.equal(snapshot?.currentValue, "gpt-5.6-terra[high]");
+  assert.deepEqual(
+    snapshot?.choices.map((choice) => choice.value),
+    ["gpt-6.1-terra[xhigh]", "gpt-5.6-terra[high]", "gpt-5.6-terra[medium]"],
+  );
 });
 
 // ---- issue #160 收尾：斜杠命令主动探测（“输入 / 无反应”的冷启动修复） ----

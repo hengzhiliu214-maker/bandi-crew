@@ -3985,6 +3985,9 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
           ) : null}
         </>
       ) : null}
+      {snapshot?.modelApplyPath === "session_model" ? (
+        <div className="modelHint">该运行时的模型是带思考强度的变体，选择即同时确定模型与思考强度。</div>
+      ) : null}
       <div className="modelHint">模型与思考强度选择在该数字员工下次运行时生效。</div>
     </div>
   );

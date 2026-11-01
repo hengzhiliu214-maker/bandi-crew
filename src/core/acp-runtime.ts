@@ -72,6 +72,11 @@ export type AcpConnection = {
   loadSession(request: LoadSessionRequest): Promise<LoadSessionResponse>;
   resumeSession(request: ResumeSessionRequest): Promise<ResumeSessionResponse>;
   setConfigOption(request: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse>;
+  /**
+   * 可选：legacy session/set_model（Codex 变体模型专用）。连接未实现时
+   * 为 undefined，调用方必须明确提示而不是回退到 config option 下发。
+   */
+  setModel?(request: { sessionId: string; modelId: string }): Promise<void>;
   prompt(request: PromptRequest): Promise<PromptResponse>;
   cancel(sessionId: string): Promise<void>;
   hasSession?(sessionId: string): boolean;
@@ -367,7 +372,7 @@ export function runAcp(
       // 会话建立后、prompt 前：先回调模型快照，再尽力应用员工首选模型
       // （issue #142）。切换失败只输出过程提示，绝不让运行失败。
       if (!cancelled && !forcedCancelled) {
-        await applyPreferredModel(connection, activeSessionId, options, definition, session.configOptions);
+        await applyPreferredModel(connection, activeSessionId, options, definition, session.configOptions, session.models);
       }
       // Cancellation may arrive while applying the preferred model. Do not
       // start a prompt after the turn has already entered cancellation.
@@ -482,7 +487,7 @@ export async function probeAcpModelState(
         cwd: path.resolve(probeOptions.cwd),
         mcpServers: [],
       });
-      return toModelSnapshot(created.configOptions, probeOptions, definition, "probe");
+      return toModelSnapshot(created.configOptions, probeOptions, definition, "probe", legacyModelStateOf(created));
     })();
     const deadline = new Promise<never>((_, reject) => {
       timeout = setTimeout(
@@ -576,7 +581,39 @@ export type AcpSessionSetup = {
   sessionId: string;
   configOptions: Array<SessionConfigOption> | null | undefined;
   reusedConnectionSession: boolean;
+  /** legacy models 状态（Codex 变体）；适配器未返回时为 undefined。 */
+  models?: AcpLegacyModelState;
 };
+
+/**
+ * legacy ACP models 状态（session/new、load、resume 响应里的非标准字段，
+ * codex-acp 返回）：availableModels 是带思考强度的变体 modelId 清单，
+ * 只能原样使用、不拼造；configOptions 的 model 只有基础 id，变体经
+ * set_config_option 下发会被适配器拒绝（实测 -32602）。
+ */
+export type AcpLegacyModelState = {
+  availableModels: Array<{ modelId: string; name?: string }>;
+  currentModelId?: string;
+};
+
+export function legacyModelStateOf(response: unknown): AcpLegacyModelState | undefined {
+  if (!response || typeof response !== "object") return undefined;
+  const models = (response as { models?: unknown }).models;
+  if (!models || typeof models !== "object") return undefined;
+  const available = (models as { availableModels?: unknown }).availableModels;
+  if (!Array.isArray(available)) return undefined;
+  const list: Array<{ modelId: string; name?: string }> = [];
+  for (const entry of available) {
+    if (!entry || typeof entry !== "object") continue;
+    const modelId = (entry as { modelId?: unknown }).modelId;
+    if (typeof modelId !== "string" || !modelId) continue;
+    const name = (entry as { name?: unknown }).name;
+    list.push({ modelId, ...(typeof name === "string" && name ? { name } : {}) });
+  }
+  if (list.length === 0) return undefined;
+  const current = (models as { currentModelId?: unknown }).currentModelId;
+  return { availableModels: list, ...(typeof current === "string" && current ? { currentModelId: current } : {}) };
+}
 
 async function prepareSession(
   connection: AcpConnection,
@@ -588,7 +625,12 @@ async function prepareSession(
   const absoluteCwd = path.resolve(cwd);
   if (!existingSessionId) {
     const created = await connection.newSession({ cwd: absoluteCwd, mcpServers: [] });
-    return { sessionId: created.sessionId, configOptions: created.configOptions, reusedConnectionSession: false };
+    return {
+      sessionId: created.sessionId,
+      configOptions: created.configOptions,
+      reusedConnectionSession: false,
+      models: legacyModelStateOf(created),
+    };
   }
 
   if (connection.hasSession?.(existingSessionId)) {
@@ -603,11 +645,21 @@ async function prepareSession(
   };
   if (capabilities?.sessionCapabilities?.resume) {
     const resumed = await connection.resumeSession(request satisfies ResumeSessionRequest);
-    return { sessionId: existingSessionId, configOptions: resumed.configOptions, reusedConnectionSession: false };
+    return {
+      sessionId: existingSessionId,
+      configOptions: resumed.configOptions,
+      reusedConnectionSession: false,
+      models: legacyModelStateOf(resumed),
+    };
   }
   if (capabilities?.loadSession) {
     const loaded = await connection.loadSession(request);
-    return { sessionId: existingSessionId, configOptions: loaded.configOptions, reusedConnectionSession: false };
+    return {
+      sessionId: existingSessionId,
+      configOptions: loaded.configOptions,
+      reusedConnectionSession: false,
+      models: legacyModelStateOf(loaded),
+    };
   }
 
   throw new Error(
@@ -659,7 +711,12 @@ async function restoreOrRecoverSession(
   const absoluteCwd = path.resolve(options.cwd);
   if (!options.resumeSessionId) {
     const created = await connection.newSession({ cwd: absoluteCwd, mcpServers: [] });
-    return { sessionId: created.sessionId, configOptions: created.configOptions, reusedConnectionSession: false };
+    return {
+      sessionId: created.sessionId,
+      configOptions: created.configOptions,
+      reusedConnectionSession: false,
+      models: legacyModelStateOf(created),
+    };
   }
   try {
     return await prepareSession(connection, capabilities, options.cwd, options.resumeSessionId, definition.displayName);
@@ -686,7 +743,12 @@ async function restoreOrRecoverSession(
     options.onOutput?.(
       `原 ${definition.displayName} 会话无法恢复（${summarizeRestoreFailure(error)}），已使用新的会话继续。`,
     );
-    return { sessionId: created.sessionId, configOptions: created.configOptions, reusedConnectionSession: false };
+    return {
+      sessionId: created.sessionId,
+      configOptions: created.configOptions,
+      reusedConnectionSession: false,
+      models: legacyModelStateOf(created),
+    };
   }
 }
 
@@ -738,6 +800,7 @@ export function toModelSnapshot(
   options: AcpRunOptions,
   definition: AcpRuntimeDefinition,
   currentValueSource: "probe" | "session" = "session",
+  legacyModels?: AcpLegacyModelState,
 ): AgentModelStateSnapshot | null {
   if (!configOptions) return null;
   const modelOption = configOptions.find(
@@ -745,13 +808,43 @@ export function toModelSnapshot(
       option.type === "select" && option.category === "model",
   );
   const reasoning = toReasoningSnapshot(configOptions, definition, currentValueSource);
+  // Codex 变体路径：适配器枚举出变体清单时，模型清单与当前值以变体为准，
+  // configOptions 的基础 model 不再作为 choices 来源（两条路径不得混用）。
+  if (definition.kind === "codex" && legacyModels && legacyModels.availableModels.length > 0) {
+    return {
+      agentId: options.agentId,
+      runtimeKind: definition.kind,
+      configId: modelOption?.id ?? "",
+      choices: legacyModels.availableModels.map((entry) => ({
+        value: entry.modelId,
+        name: entry.name ?? entry.modelId,
+      })),
+      currentValue: currentValueSource === "session" ? legacyModels.currentModelId : undefined,
+      currentValueSource,
+      modelApplyPath: "session_model",
+      ...(reasoning ? { reasoning } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  // 承接规则：本次没有变体数据（如 config_option_update 只带 config
+  // options）时，不得把已确认的变体快照覆盖回基础模型形态——沿用上一次
+  // 会话快照的变体清单与当前值。
+  const carry = !legacyModels &&
+    options.lastSessionConfig?.modelApplyPath === "session_model" &&
+    options.lastSessionConfig.runtimeKind === definition.kind &&
+    options.lastSessionConfig.agentId === options.agentId
+    ? options.lastSessionConfig
+    : undefined;
   return {
     agentId: options.agentId,
     runtimeKind: definition.kind,
     configId: modelOption?.id ?? "",
-    choices: modelOption ? flattenModelChoices(modelOption.options) : [],
-    currentValue: currentValueSource === "session" ? modelOption?.currentValue : undefined,
+    choices: carry ? carry.choices : modelOption ? flattenModelChoices(modelOption.options) : [],
+    currentValue: carry
+      ? carry.currentValue
+      : currentValueSource === "session" ? modelOption?.currentValue : undefined,
     currentValueSource,
+    ...(carry ? { modelApplyPath: "session_model" as const } : {}),
     ...(reasoning ? { reasoning } : {}),
     updatedAt: new Date().toISOString(),
   };
@@ -792,8 +885,9 @@ async function applyPreferredModel(
   options: AcpRunOptions,
   definition: AcpRuntimeDefinition,
   configOptions: Array<SessionConfigOption> | null | undefined,
+  legacyModels?: AcpLegacyModelState,
 ): Promise<void> {
-  const snapshot = toModelSnapshot(configOptions, options, definition);
+  const snapshot = toModelSnapshot(configOptions, options, definition, "session", legacyModels);
   if (snapshot) options.onSessionConfig?.(snapshot);
   let latestConfigOptions = configOptions;
   const preferred = options.preferredModelId?.trim();
@@ -802,7 +896,43 @@ async function applyPreferredModel(
     const reference =
       snapshot
       ?? (last && last.runtimeKind === definition.kind && last.agentId === options.agentId ? last : null);
-    if (reference && reference.configId && reference.choices.length > 0) {
+    if (reference && reference.modelApplyPath === "session_model" && reference.choices.length > 0) {
+      // Codex 变体路径（唯一权威路径）：只经 legacy session/set_model 下发
+      // 枚举到的变体 modelId；绝不回退 config option（变体 id 会被适配器
+      // 拒绝，基础 id 会丢掉强度）。适配器对 set_model 不发确认通知，
+      // 成功后以偏好值回写已确认当前值，快照即生效记录。
+      if (reference.currentValue === preferred) {
+        // 已是首选变体，无需下发。
+      } else if (!reference.choices.some((choice) => choice.value === preferred)) {
+        const current = reference.currentValue ? modelLabel(reference, reference.currentValue) : "默认模型";
+        emitModelNotice(
+          options,
+          `${definition.displayName} 首选模型 ${preferred} 未在当前变体清单内，未做替换，继续使用 ${current}。`,
+        );
+      } else if (!connection.setModel) {
+        const current = reference.currentValue ? modelLabel(reference, reference.currentValue) : "默认模型";
+        emitModelNotice(
+          options,
+          `${definition.displayName} 连接不支持变体模型下发，未做替换，继续使用 ${current}。`,
+        );
+      } else {
+        try {
+          await connection.setModel({ sessionId, modelId: preferred });
+          options.onSessionConfig?.({
+            ...reference,
+            currentValue: preferred,
+            currentValueSource: "session",
+            updatedAt: new Date().toISOString(),
+          });
+          emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(reference, preferred)}。`);
+        } catch (error) {
+          emitModelNotice(
+            options,
+            `${definition.displayName} 模型切换失败（${summarizeRestoreFailure(error)}），继续使用当前模型。`,
+          );
+        }
+      }
+    } else if (reference && reference.configId && reference.choices.length > 0) {
       if (reference.currentValue === preferred) {
         // 已是首选模型，无需下发。
       } else if (!reference.choices.some((choice) => choice.value === preferred)) {
@@ -1670,6 +1800,7 @@ function connectionFromProcess(
     loadSession: (params) => request(acp.agent.request(methods.agent.session.load, params)),
     resumeSession: (params) => request(acp.agent.request(methods.agent.session.resume, params)),
     setConfigOption: (params) => request(acp.agent.request(methods.agent.session.setConfigOption, params)),
+    setModel: (params) => request(acp.agent.request("session/set_model", params)).then(() => undefined),
     prompt: (params) => request(acp.agent.request(methods.agent.session.prompt, params)),
     cancel: (sessionId) => request(acp.agent.notify(methods.agent.session.cancel, { sessionId })),
     close,
