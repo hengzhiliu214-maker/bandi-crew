@@ -760,7 +760,10 @@ async function restoreOrRecoverSession(
  */
 const REASONING_CONFIG_OPTIONS: Partial<Record<AgentRuntimeKind, { id: string; category: string }>> = {
   codebuddy: { id: "thought_level", category: "thought_level" },
-  dsh: { id: "reasoning_effort", category: "reasoning_effort" },
+  // dsh 实测（2026-11-02 session/new 原始响应）：id 为 reasoning_effort，
+  // category 却是 thought_level——配对以 runtime 实际返回为准，不假设
+  // id 与 category 同名。
+  dsh: { id: "reasoning_effort", category: "thought_level" },
 };
 
 /**

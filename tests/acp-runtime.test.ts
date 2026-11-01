@@ -725,7 +725,8 @@ function reasoningEffortOption(overrides: {
     id: "reasoning_effort",
     name: "Reasoning Effort",
     type: "select",
-    category: "reasoning_effort",
+    // dsh 实测配对：id=reasoning_effort 但 category=thought_level。
+    category: "thought_level",
     currentValue: overrides.currentValue ?? "high",
     options: [
       { value: "off", name: "Off" },
