@@ -115,5 +115,5 @@ function isAgentReasoningStateSnapshot(value: unknown): boolean {
 }
 
 function isAgentRuntimeKind(value: unknown): value is AgentModelStateSnapshot["runtimeKind"] {
-  return value === "claude-code" || value === "codex" || value === "codebuddy" || value === "dsh";
+  return value === "claude-code" || value === "codex" || value === "codebuddy" || value === "dsh" || value === "workbuddy";
 }
