@@ -58,9 +58,11 @@ test("software-development preset keeps available template runtimes and falls ba
 
   // solution/implementation keep their template runtimes; verification's dsh is
   // not in the availability list, so it falls back to the distributed pool.
+  // The pool follows AGENT_RUNTIME_PRIORITY (codex, codebuddy, claude-code),
+  // so the round-robin slot for index 2 lands on claude-code.
   assert.equal(byId.get("solution")?.runtime, "codex");
   assert.equal(byId.get("implementation")?.runtime, "codebuddy");
-  assert.equal(byId.get("verification")?.runtime, "codebuddy");
+  assert.equal(byId.get("verification")?.runtime, "claude-code");
 });
 
 test("software-development preset falls back through a subset of available runtimes", () => {
@@ -72,12 +74,14 @@ test("software-development preset falls back through a subset of available runti
   assert.ok(configs);
   const byId = new Map(configs.map((config) => [config.id, config]));
 
+  // The available pool is [codex, claude-code] in AGENT_RUNTIME_PRIORITY order;
+  // round-robin slots 1 and 2 land on claude-code and codex respectively.
   assert.equal(byId.get("solution")?.runtime, "codex");
-  assert.equal(byId.get("implementation")?.runtime, "codex");
-  assert.equal(byId.get("verification")?.runtime, "claude-code");
+  assert.equal(byId.get("implementation")?.runtime, "claude-code");
+  assert.equal(byId.get("verification")?.runtime, "codex");
 });
 
-test("software-development preset falls back to claude-code when no runtime is available", () => {
+test("software-development preset falls back to codex when no runtime is available", () => {
   const configs = initialAgentConfigsForWorkspacePreset(PRESET_IDS.softwareDevelopment, [
     runtime("claude-agent-acp", false),
     runtime("codex-acp", false),
@@ -87,9 +91,9 @@ test("software-development preset falls back to claude-code when no runtime is a
   assert.ok(configs);
   const byId = new Map(configs.map((config) => [config.id, config]));
 
-  assert.equal(byId.get("solution")?.runtime, "claude-code");
-  assert.equal(byId.get("implementation")?.runtime, "claude-code");
-  assert.equal(byId.get("verification")?.runtime, "claude-code");
+  assert.equal(byId.get("solution")?.runtime, "codex");
+  assert.equal(byId.get("implementation")?.runtime, "codex");
+  assert.equal(byId.get("verification")?.runtime, "codex");
 });
 
 test("software-development preset is born aligned under full availability", () => {
@@ -136,18 +140,18 @@ test("unknown preset id pre-provisions no agents", () => {
   assert.equal(configs, null);
 });
 
-test("preferred runtime uses claude-code before codex when both are available", () => {
+test("preferred runtime uses codex before claude-code when both are available", () => {
   assert.equal(preferredRuntimeFromAvailability([
     runtime("claude-agent-acp", true),
     runtime("codex-acp", true),
     runtime("codebuddy", true),
-  ]), "claude-code");
+  ]), "codex");
 });
 
-test("preferred runtime falls back to claude-code when no runtime is available", () => {
+test("preferred runtime falls back to codex when no runtime is available", () => {
   assert.equal(preferredRuntimeFromAvailability([
     runtime("codex-acp", false),
     runtime("claude-agent-acp", false),
     runtime("codebuddy", false),
-  ]), "claude-code");
+  ]), "codex");
 });

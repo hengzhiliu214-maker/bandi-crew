@@ -2,7 +2,8 @@ import type { AgentConfig, AgentRuntimeKind, RuntimeAvailability } from "../shar
 import { AGENT_TEAM_TEMPLATES } from "./agent-config-store.ts";
 import { AGENT_RUNTIME_PRIORITY, runtimeKindToCliKey } from "./runtime-meta.ts";
 
-const FALLBACK_RUNTIME: AgentRuntimeKind = "claude-code";
+// 与 AGENT_RUNTIME_PRIORITY 的首选保持一致：没有任何可用运行时时的最终回落。
+const FALLBACK_RUNTIME: AgentRuntimeKind = "codex";
 
 export function preferredRuntimeFromAvailability(availability: readonly RuntimeAvailability[]): AgentRuntimeKind {
   // RuntimeAvailability.runtime holds executable keys ("claude-agent-acp", "codex-acp", "codebuddy"),
