@@ -10,6 +10,7 @@ import { disposeAcpConnectionPool, probeAcpModelState } from "../core/acp-runtim
 import { defaultAcpRunnerRegistry } from "../core/acp-runner-registry.ts";
 import { AGENT_TEAM_TEMPLATES, AgentConfigStore, validateAgentConfigs } from "../core/agent-config-store.ts";
 import { AgentModelStateStore, supervisorStorageKey } from "../core/agent-model-state-store.ts";
+import { findStaleSnapshotPreferenceOverwrite } from "../core/agent-model-guard.ts";
 import { probeAllRuntimes, runtimeKindToCliKey, type RuntimeProbeResult } from "../core/runtime-probe.ts";
 import type { AgentConfig } from "../core/agent-config-store.ts";
 import { WorkspaceConfigStore } from "../core/workspace-config-store.ts";
@@ -2164,6 +2165,21 @@ async function handlePutAgents(req: http.IncomingMessage, res: http.ServerRespon
 
   // modelState 是 GET 响应合并的运行时快照，保存前剥离，避免污染 agents.json。
   const configs = input.map(({ modelState: _modelState, modelProbe: _modelProbe, ...config }) => config);
+  // 设置页保存防护：载荷偏好若恰好等于过期会话快照的当前值、且与库内已保存
+  // 偏好不同，拒绝保存，避免把较新的模型偏好静默盖回旧值。刷新模型列表后
+  // 快照更新为探测来源，同一保存即可通过（见 agent-model-guard.ts）。
+  const staleOverwrite = findStaleSnapshotPreferenceOverwrite(
+    configStore.load(workspaceId),
+    configs,
+    agentModelStateStore.load(workspaceId),
+  );
+  if (staleOverwrite) {
+    sendJson(res, 409, {
+      ok: false,
+      message: `员工「${staleOverwrite.agentName}」的${staleOverwrite.field === "model" ? "模型" : "思考强度"}偏好已拒绝保存：提交的值与一份较早的会话记录相同，可能来自过期的模型列表，保存会覆盖较新的偏好。请在设置页点击「刷新模型列表」后重新保存。`,
+    });
+    return;
+  }
   configStore.save(workspaceId, configs);
   refreshEnabledAgentsForWorkspace(workspaceId, configs);
   if (workspaceId === activeWorkspaceId) allConfigs = configs;
