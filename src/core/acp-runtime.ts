@@ -187,6 +187,8 @@ function pooledAcpConnector(
 type ToolState = {
   name: string;
   status?: ToolCallStatus | null;
+  contentSummary?: string;
+  rawSummary?: string;
 };
 
 type AnswerMessage = {
@@ -1240,7 +1242,16 @@ function handleSessionUpdate(
   const previous = toolStates.get(update.toolCallId);
   const name = update.name ?? update.title ?? previous?.name ?? update.kind ?? "tool";
   const status = update.status ?? previous?.status;
-  toolStates.set(update.toolCallId, { name, status });
+  // ACP updates may send content before the terminal status and replace the
+  // collection on later updates. Keep only bounded displayable text.
+  const contentSummary = update.content == null
+    ? previous?.contentSummary
+    : formatValue(update.content.flatMap((item) =>
+      item.type === "content" && item.content.type === "text" ? [item.content.text] : [],
+    ).join("\n")) || undefined;
+  const rawSummary = update.rawOutput === undefined ? previous?.rawSummary : formatValue(update.rawOutput);
+  const summary = rawSummary ?? contentSummary;
+  toolStates.set(update.toolCallId, { name, status, contentSummary, rawSummary });
 
   if (!previous && status !== "completed" && status !== "failed") {
     emitActivity(options, {
@@ -1256,7 +1267,7 @@ function handleSessionUpdate(
       type: "tool.completed",
       toolCallId: update.toolCallId,
       name,
-      ...(update.rawOutput === undefined ? {} : { summary: formatValue(update.rawOutput) }),
+      ...(summary === undefined ? {} : { summary }),
       timestamp: new Date().toISOString(),
     });
     const projected = definition.projectToolCompletion?.(update);
@@ -1267,7 +1278,7 @@ function handleSessionUpdate(
       type: "tool.failed",
       toolCallId: update.toolCallId,
       name,
-      ...(update.rawOutput === undefined ? {} : { summary: formatValue(update.rawOutput) }),
+      ...(summary === undefined ? {} : { summary }),
       timestamp: new Date().toISOString(),
     });
   }
