@@ -3527,13 +3527,13 @@ function AgentManagerPanel({
     return availByRuntime.get(runtimeKindToCliKey(runtime));
   }
 
-  // Fallback to "claude-code" to stay consistent with AGENT_RUNTIME_PRIORITY
+  // Fallback to "codex" to stay consistent with AGENT_RUNTIME_PRIORITY
   // and the server-side FALLBACK_RUNTIME in workspace-agent-presets.ts.
   const firstAvailableRuntime = useMemo((): AgentRuntimeKind => {
     for (const rt of RUNTIMES) {
       if (isRuntimeAvailable(rt) === true) return rt;
     }
-    return "claude-code";
+    return "codex";
   }, [availByRuntime]);
 
   useEffect(() => {
