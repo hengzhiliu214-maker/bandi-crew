@@ -955,6 +955,24 @@ export function App() {
     }
   }
 
+
+  async function updateDefaultDirectAgent(agentId: string) {
+    const conversationId = state.conversation.id;
+    if (!conversationId) return;
+    try {
+      const response = await fetch(withPageContext(`/api/conversations/${conversationId}/default-agent`, currentPageContext()), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: agentId === "" ? null : agentId }),
+      });
+      const body = await response.json() as { conversation?: ConversationInfo; message?: string };
+      if (!response.ok || !body.conversation) throw new Error(body.message ?? "默认接收员工设置失败");
+      setState((current) => ({ ...current, conversation: body.conversation! }));
+    } catch (error) {
+      setState((current) => ({ ...current, messages: [...current.messages, createLocalSystemMessage(error instanceof Error ? error.message : "默认接收员工设置失败")] }));
+    }
+  }
+
   async function resolvePermission(requestId: string, decision: PermissionDecision) {
     if (resolvingPermissionIds.includes(requestId)) return;
     setResolvingPermissionIds((current) => [...current, requestId]);
@@ -2191,6 +2209,22 @@ export function App() {
                   </div>
                 ) : null}
               </div>
+              {interactionMode === "direct" ? (
+                <label className="defaultReceiverControl" title="普通对话下不带 @ 的消息固定发给这位员工">
+                  <span>发送给</span>
+                  <select
+                    aria-label="默认接收员工"
+                    value={state.conversation.lastDirectAgentId ?? ""}
+                    onChange={(event) => { void updateDefaultDirectAgent(event.target.value); }}
+                    disabled={!hasWorkspace || !hasEnabledAgent}
+                  >
+                    <option value="">未指定（需 @）</option>
+                    {state.agents.filter((agent) => agent.id !== INTERNAL_SUPERVISOR_ID).map((agent) => (
+                      <option key={agent.id} value={agent.id}>{agent.label}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <div className="approvalModeControl">
                 <button
                   type="button"
