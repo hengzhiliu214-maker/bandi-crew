@@ -1638,6 +1638,37 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+
+    // 默认接收员工（Dot 0076）：普通对话模式下无 @ 消息的固定收件人。
+    // 只改会话记录，不发送任何消息；agentId 必须是本工作区员工，null 为清除。
+    if (req.method === "PUT" && url.pathname.startsWith("/api/conversations/") && url.pathname.endsWith("/default-agent")) {
+      const parts = url.pathname.split("/");
+      const convId = parts[3];
+      if (!convId) { sendJson(res, 400, { ok: false, message: "Missing conversation id." }); return; }
+      const target = resolveTarget(url);
+      if (!target || target.conversationId !== convId) {
+        sendJson(res, 409, { ok: false, message: "workspaceId and conversationId are required." });
+        return;
+      }
+      const input = (await readJson(req)) as { agentId?: unknown };
+      if (input.agentId !== null && typeof input.agentId !== "string") {
+        sendJson(res, 400, { ok: false, message: "agentId (string or null) is required." });
+        return;
+      }
+      const ctx = contextForTarget(target);
+      if (!ctx) { sendJson(res, 409, { ok: false, message: "No active conversation context." }); return; }
+      try {
+        const current = conversationStoreFor(target.workspaceId).get(target.workspaceId, convId);
+        if (!current) throw new Error("Conversation not found.");
+        ctx.setDefaultDirectAgent(input.agentId as AgentId | null);
+        const updated = conversationStoreFor(target.workspaceId).get(target.workspaceId, convId) ?? current;
+        sendJson(res, 200, { ok: true, conversation: updated });
+      } catch (error) {
+        sendJson(res, 409, { ok: false, message: error instanceof Error ? error.message : String(error) });
+      }
+      return;
+    }
+
     if (req.method === "PUT" && url.pathname.startsWith("/api/conversations/")) {
       const parts = url.pathname.split("/");
       const convId = parts[3];
