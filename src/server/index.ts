@@ -2209,7 +2209,7 @@ async function handlePutAgents(req: http.IncomingMessage, res: http.ServerRespon
   if (staleOverwrite) {
     sendJson(res, 409, {
       ok: false,
-      message: `员工「${staleOverwrite.agentName}」的${staleOverwrite.field === "model" ? "模型" : "思考强度"}偏好已拒绝保存：提交的值与一份较早的会话记录相同，可能来自过期的模型列表，保存会覆盖较新的偏好。解开方法：关闭设置面板且不要保存，重新打开后把该员工的${staleOverwrite.field === "model" ? "模型" : "思考强度"}改回标注「已保存的首选」的那一项（重新打开时已保存偏好即为选中项）再保存，或改选一个不等于该旧记录值的新偏好。注意：点「刷新模型列表」只会更新可选列表，不会自动把已修改的选择改回已保存偏好。本拦截只针对这一种过期值覆盖（特定签名），并非通用的并发保存保护。`,
+      message: `员工「${staleOverwrite.agentName}」的${staleOverwrite.field === "model" ? "模型" : "思考强度"}偏好已拒绝保存：提交的值与一份较早的会话记录相同，可能来自过期的模型列表，保存会覆盖较新的偏好。解开方法：关闭设置面板且不要保存，重新打开设置面板后直接保存（重新打开时当前选中项即已保存的偏好，未保存的更改会丢失）；或改选一个不等于该旧记录值的新偏好。注意：点「刷新模型列表」只会更新可选列表，不会自动把已修改的选择改回已保存偏好。本拦截只针对这一种过期值覆盖（特定签名），并非通用的并发保存保护。`,
     });
     return;
   }
