@@ -152,6 +152,15 @@ export class ConversationContext {
       eventBus,
       this.channelProfiles(),
       workspaceId,
+      (availability) => {
+        // 监督可用性变化随事件广播：前端据此实时显示/撤下横幅，不靠轮询。
+        eventBus.publish({
+          type: "supervision.updated",
+          ...(this.options.workspaceId ? { workspaceId: this.options.workspaceId } : {}),
+          conversationId,
+          availability,
+        });
+      },
     );
   }
 
@@ -251,6 +260,15 @@ export class ConversationContext {
       eventBus,
       this.channelProfiles(activeProfiles),
       this.options.workspaceId,
+      (availability) => {
+        // 监督可用性变化随事件广播：前端据此实时显示/撤下横幅，不靠轮询。
+        eventBus.publish({
+          type: "supervision.updated",
+          workspaceId: this.options.workspaceId,
+          conversationId,
+          availability,
+        });
+      },
     );
 
     // Replace mutable fields via Object.assign (intentional hot-swap)
@@ -431,6 +449,16 @@ export class ConversationContext {
       this.eventBus,
       profiles,
       this.options.workspaceId,
+      (availability) => {
+        // 监督可用性变化随事件广播：前端据此实时显示/撤下横幅，不靠轮询。
+        // 必须带上会话 id：前端据此在会话过滤之后才应用，避免跨会话覆盖横幅。
+        this.eventBus.publish({
+          type: "supervision.updated",
+          ...(this.options.workspaceId ? { workspaceId: this.options.workspaceId } : {}),
+          conversationId: this.options.conversationId,
+          availability,
+        });
+      },
     );
   }
 
@@ -447,11 +475,21 @@ export class ConversationContext {
         self.eventBus.publish({ type: "message.created", conversationId: self.options.conversationId, message: msg });
         return msg;
       },
-      startAgentRun: (agentId, prompt, sourceMessage) => runManager.enqueue(agentId, prompt, sourceMessage),
+      startAgentRun: (agentId, prompt, sourceMessage) => {
+        const run = runManager.enqueue(agentId, prompt, sourceMessage);
+        return run.id;
+      },
       markMessageRouted: (messageId, routeState) => {
         const updated = self.messages.markRouteState(messageId, routeState);
         if (updated) self.eventBus.publish({ type: "message.updated", conversationId: self.options.conversationId, message: updated });
       },
+      // 逐席位回执：与 routeState 分开写，写完再广播一次 message.updated，
+      // 前端据此逐席位显示「已送达 / 未送达（原因）」。
+      recordSeatReceipts: (messageId, receipts) => {
+        const updated = self.messages.markSeatReceipts(messageId, receipts);
+        if (updated) self.eventBus.publish({ type: "message.updated", conversationId: self.options.conversationId, message: updated });
+      },
+      canAcceptRun: (agentId) => self.agents.canAcceptRun(agentId),
     });
   }
 

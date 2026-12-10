@@ -332,6 +332,77 @@ export type ChatMessageStatus = "sent" | "running" | "cancelling" | "done" | "er
 
 export type MessageRouteState = "unprocessed" | "ignored" | "routed" | "blocked";
 
+/**
+ * 一次运行的**结果**（与 `runStatus` 的**生命周期**分开记）。
+ *
+ * 背景：运行生命周期走到 completed 只代表 runtime 的 promise 正常落定，
+ * 不代表这一轮真的产出了答案。模型不支持/容量已满、回复被输出守卫拦截、
+ * 空回复都曾以 `runStatus: "completed"` + `status: "done"` 落盘，把失败显示成完成。
+ *
+ * - `ok`：有可用最终回复。
+ * - `model_error`：运行时/模型层报错（模型不支持、容量已满、上游拒绝等）。
+ * - `intercepted`：回复存在但被 Orbit 的输出守卫/路由上下文守卫拦下，未交付。
+ * - `empty_reply`：正常落定但没有最终回复正文。
+ * - `aborted`：被用户取消或服务重启中断。
+ */
+export type RunOutcome = "ok" | "model_error" | "intercepted" | "empty_reply" | "aborted";
+
+export type RunOutcomeDetail = {
+  outcome: RunOutcome;
+  /** 面向用户的原因摘要（模型错误原文摘要、被拦截说明等）。 */
+  message?: string;
+  /** 机器可读的细分原因，便于审计与筛选，例如 `model_not_supported`。 */
+  reason?: string;
+  /** 判定来源：运行时结构化终态 / 正文判定 / 读侧重放 / 生命周期。 */
+  source?: "runtime" | "content" | "replay" | "lifecycle";
+  /**
+   * 交付被拦截：正文不得写入会话（只保存失败摘要）。
+   * 由交付守卫的结构化结论给出，不是正文内容判定。
+   */
+  deliveryBlocked?: boolean;
+};
+
+/**
+ * 用户消息 @ 到某个席位后的逐席位回执。
+ *
+ * 背景：一条消息 @ 多个席位时，原先只把消息整体标成 routed，任一席位漏触发
+ * 都不可见。这里记录每个被点到席位的独立去向（送达 / 未送达 / 已启动 / 被拦）。
+ */
+export type SeatDeliveryState =
+  /** 已解析到员工，且已为该席位创建运行。 */
+  | "dispatched"
+  /** 解析到员工，但送不进去（会话不可用、运行创建异常等），附带原因。 */
+  | "not_delivered"
+  /** @ 的名称匹配不到任何员工。 */
+  | "unresolved"
+  /** 模式限制（普通对话一条消息只能指派一位）、路由深度上限等系统性拦截。 */
+  | "blocked"
+  /** 员工 @ 自己：不是指派，按上下文处理。 */
+  | "self"
+
+/** 会话级监督可用性：监督启动不了必须可见，不能静默。 */
+export type SupervisionAvailability = {
+  available: boolean;
+  state: "ready" | "unconfigured" | "not_registered" | "stopped" | "over_budget" | "start_failed";
+  /** 可读说明：监督为什么不可用、该怎么做。 */
+  message: string;
+  agentId: AgentId;
+  updatedAt: string;
+  /** 累计因不可用而没有启动的次数（本次不可用状态内）。 */
+  skippedCount: number;
+};
+
+export type SeatDeliveryReceipt = {
+  /** 原文中的标记名（不含 @ 与冒号）。 */
+  name: string;
+  agentId?: AgentId;
+  state: SeatDeliveryState;
+  /** 创建成功时的运行 id，供 UI 追到对应员工消息。 */
+  runId?: string;
+  /** 未发出时的原因，直接可读。 */
+  reason?: string;
+};
+
 export type AgentPlanEntry = {
   content: string;
   priority: "high" | "medium" | "low";
@@ -387,8 +458,14 @@ export type ChatMessage = {
   status?: ChatMessageStatus;
   runId?: string;
   runStatus?: "queued" | "running" | "cancelling" | "completed" | "failed" | "cancelled";
+  /** 运行结果（与 runStatus 生命周期分开记）：completed 不再等于成功。 */
+  runOutcome?: RunOutcome;
+  /** 结果细分原因；`runOutcome` 非 ok 时给出可读说明与机器可读原因。 */
+  runOutcomeDetail?: RunOutcomeDetail;
   parentMessageId?: string;
   routeState?: MessageRouteState;
+  /** 逐席位派送回执：一条消息 @ 多个席位时，每个席位的去向分别可见。 */
+  seatReceipts?: SeatDeliveryReceipt[];
   routeDepth?: number;
   /** 模式快照：用户消息在发送时记录当轮 interaction mode，派生运行/转交/监工检查继承该值。 */
   interactionMode?: InteractionMode;
@@ -407,10 +484,39 @@ export type ChatMessage = {
   discarded?: boolean;
 };
 
+/**
+ * 运行时在结算时**显式**报告的非成功终态。
+ *
+ * 为什么需要结构化终态：模型/安全层把错误当作「回合正常结束」交回来时，
+ * 正文里可能只剩一段普通文字（或干脆为空），单凭正文判断成功会漏判——
+ * 真实实例是 Codex 的 `task_complete` 带有 `codex_error_info: "cyber_policy"`、
+ * `last_agent_message: null`，而落盘的过程区里只留了一段普通说明，
+ * 读侧重放因此判成了 ok。终态必须由运行时自己交出来，不能靠猜正文。
+ */
+export type RunTerminalFailure = {
+  /** 结构化错误码，例如 `cyber_policy`、`model_not_supported`。 */
+  reason: string;
+  /** 面向用户的原文/摘要。 */
+  message?: string;
+  /** 错误类型（例如 `content_policy_violation`）：码本身中性时用它定类别。 */
+  type?: string;
+  /** 明确的类别（若运行时直接给了）。 */
+  category?: string;
+};
+
 export type RunResult = {
   content: string;
   sessionId?: string;
   runIndex?: number;
+  /** 运行时明确报告的非成功终态；缺省表示运行时认为这一轮正常结束。 */
+  failure?: RunTerminalFailure;
+  /** runtime 交回的完整原始输出（含结构化事件流），仅供判定，不落盘给用户看。 */
+  rawOutput?: string;
+  /**
+   * 交付守卫的结构化结论（由 agent-session 在交付时给出）。
+   * 新运行结果判定只认事件与这份结论，不扫描正文。
+   */
+  deliveryGuard?: "passed" | "final_answer_guard" | "routing_context_guard";
 };
 
 export type NewChatMessage = Omit<ChatMessage, "id" | "createdAt"> & {
@@ -721,8 +827,20 @@ export type RuntimeEvent =
   | { type: "run.activity"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; activity: AgentActivityEvent }
   | { type: "terminal.chunk"; workspaceId?: string; conversationId: string; agentId: AgentId; runId?: string; text: string }
   | { type: "run.completed"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; resultMessageId: string; suppressFollowupRouting?: boolean }
-  | { type: "run.failed"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; error: string; interactionMode?: InteractionMode }
+  | {
+      type: "run.failed";
+      workspaceId?: string;
+      conversationId: string;
+      agentId: AgentId;
+      runId: string;
+      error: string;
+      interactionMode?: InteractionMode;
+      /** 失败细分（非成功结果统一走这条事件，订阅方据此区分是模型错误还是被拦截）。 */
+      runOutcome?: RunOutcome;
+    }
   | { type: "run.cancelled"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; resultMessageId: string }
+  /** 会话级监督可用性变化（前端据此实时显示/撤下横幅）。 */
+  | { type: "supervision.updated"; workspaceId?: string; conversationId: string; availability: SupervisionAvailability }
   | { type: "run.sessionId"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; sessionId: string }
   | { type: "run.compactionMarker"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; sessionId: string; messageId?: string }
   | { type: "permission.requested"; workspaceId?: string; conversationId: string; permission: PendingPermission }
@@ -839,6 +957,8 @@ export type AppState = {
   agentModelStates: Record<AgentId, AgentModelStateSnapshot>;
   /** 各数字员工 runtime 会话的斜杠命令快照（issue #160），供输入框 "/" 菜单使用。 */
   agentCommands: Record<AgentId, AgentCommandsSnapshot>;
+  /** 会话级监督可用性；null 表示本会话从未尝试监督。 */
+  supervision?: SupervisionAvailability | null;
 };
 
 /** 检查点（第二步 v1，稳妥版）：只存索引与结构、不含消息正文；正文只在交接时经用户预览确认后即时摘录。 */

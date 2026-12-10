@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ChatMessage, MessageHistoryState, MessagePage, MessageRouteState, NewChatMessage } from "../shared/types.ts";
+import type { ChatMessage, MessageHistoryState, MessagePage, MessageRouteState, NewChatMessage, SeatDeliveryReceipt } from "../shared/types.ts";
 import { parsePositiveIntEnv } from "./history-retention.ts";
 
 type PersistedData = { messages: ChatMessage[]; nextId: number };
@@ -208,6 +208,26 @@ export class MessageStore {
     }
 
     return abandoned;
+  }
+
+  /**
+   * 写入逐席位派送回执。与 routeState 独立落盘：一条消息的 routeState 只表达
+   * 「整体有没有派出去」，具体每个席位送到了没有看这里。
+   */
+  markSeatReceipts(id: string, seatReceipts: SeatDeliveryReceipt[]): ChatMessage | null {
+    const existing = this.get(id);
+    if (!existing) {
+      return null;
+    }
+
+    const updated: ChatMessage = { ...existing, seatReceipts };
+    const index = this.messages.findIndex((message) => message.id === id);
+    if (index !== -1) {
+      this.messages[index] = updated;
+      this.messages = sortMessages(this.messages);
+    }
+    this.rewriteMessageShard(updated);
+    return updated;
   }
 
   markRouteState(id: string, routeState: MessageRouteState): ChatMessage | null {

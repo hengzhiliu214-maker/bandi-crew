@@ -6,9 +6,10 @@ import { isSafeExternalUrl } from "./url-guard.ts";
 import { AGENT_RUNTIME_PRIORITY, runtimeKindToCliKey, runtimeMeta } from "../core/runtime-meta.ts";
 import { INTERNAL_SUPERVISOR_ID } from "../core/agent-profiles.ts";
 import { matchAssignmentPrefix, routeMention } from "../core/mention-router.ts";
+import { resolveRunOutcome } from "../core/run-outcome.ts";
 import { resolveSlashCommandTarget } from "../core/native-commands.ts";
 import { matchPreset } from "../core/workspace-presets.ts";
-import { type AgentActivityEvent, type AgentCommand, type AgentCommandsSnapshot, type AgentConfig, type AgentConfigWithModelState, type AgentId, type AgentModelChoice, type AgentModelPreference, type AgentModelProbeResponse, type AgentModelProbeState, type AgentModelStateSnapshot, type AgentPlanSnapshot, type AgentRuntimeKind, type AgentState, type AgentTeamTemplate, type AppState, type ApprovalMode, type ChatMessage, type Conversation, type ConversationInfo, type DraftAttachmentInfo, type ElicitationContent, type ElicitationFieldSchema, type ElicitationResponse, type InteractionMode, type MessagePage, type PendingElicitation, type PendingPermission, type PermissionDecision, type PersistedProcessTimelineEntry, type RunningSummary, type RuntimeEvent, type SupervisorConfig, type Workspace, type WorkspacePreset, ATTACHMENT_LIMITS } from "../shared/types.ts";
+import { type AgentActivityEvent, type AgentCommand, type AgentCommandsSnapshot, type AgentConfig, type AgentConfigWithModelState, type AgentId, type AgentModelChoice, type AgentModelPreference, type AgentModelProbeResponse, type AgentModelProbeState, type AgentModelStateSnapshot, type AgentPlanSnapshot, type AgentRuntimeKind, type AgentState, type AgentTeamTemplate, type AppState, type ApprovalMode, type ChatMessage, type Conversation, type ConversationInfo, type DraftAttachmentInfo, type ElicitationContent, type ElicitationFieldSchema, type ElicitationResponse, type InteractionMode, type MessagePage, type PendingElicitation, type PendingPermission, type PermissionDecision, type PersistedProcessTimelineEntry, type RunOutcome, type RunningSummary, type RuntimeEvent, type SeatDeliveryReceipt, type SupervisorConfig, type Workspace, type WorkspacePreset, ATTACHMENT_LIMITS } from "../shared/types.ts";
 import { attachmentAcceptAttribute } from "../shared/attachment-registry.ts";
 import { canSendMessage } from "../shared/message-validation.ts";
 import { createAttachmentUploadLifecycle } from "./attachment-upload-state.ts";
@@ -71,6 +72,7 @@ const initialState: AppState = {
   pendingElicitations: [],
   agentModelStates: {},
   agentCommands: {},
+  supervision: null,
 };
 
 type ActiveView = "conversation" | "analysis";
@@ -1878,6 +1880,8 @@ export function App() {
 
     const agentName = agentsById.get(agentId)?.label ?? agentId;
     const nextContent = `${content.slice(0, mentionDraft.start)}@${agentName}: ${content.slice(mentionDraft.end)}`;
+    // 光标落在本席位标记的正文起点。前面已有 `@A: @B: ` 时不能按整个草稿长度
+    // 估算（会把光标弹回开头），必须用草稿起点 + 本次插入的标记长度。
     const nextCursorIndex = mentionDraft.start + agentName.length + 3;
     setSelectedAgent(agentId);
     setContent(nextContent);
@@ -2285,6 +2289,15 @@ export function App() {
             <Button variant="text" shape="square" icon={<MoreIcon />} aria-label="更多操作" />
           </div>
         </header>
+
+        {/* 会话级监督不可用：必须显式可见，不能让用户以为监督还在检查。 */}
+        {state.supervision && !state.supervision.available ? (
+          <div className="supervisionBanner" role="status">
+            <strong>监督不可用</strong>
+            <span>{state.supervision.message}</span>
+            {state.supervision.skippedCount > 1 ? <span className="supervisionCount">（已跳过 {state.supervision.skippedCount} 次）</span> : null}
+          </div>
+        ) : null}
 
         <div ref={messagesRef} className="messages" role="log" aria-live="polite" aria-label="消息列表" onScroll={handleMessagesScroll} onClick={(event) => { void handleMessagesClick(event); }} onKeyDown={handleMessagesKeyDown}>
           {state.messageHistory.hasOlderMessages ? (
@@ -3252,7 +3265,15 @@ function MessageRowBase({
         ) : null}
         <strong>{author}</strong>
         {message.kind === "agent" && agent ? <RuntimeBadge runtime={agent.runtime} /> : null}
-        {message.status ? <span className={`statusPill ${message.status}`}>{messageStatusLabel(message.status)}</span> : null}
+        {displayStatus(message) ? (
+          <span
+            className={`statusPill ${displayStatus(message)}`}
+            title={liveRunOutcome(message.runOutcomeDetail?.message, message.status)}
+          >
+            {messageStatusLabel(displayStatus(message))}
+            {message.kind === "agent" ? outcomeSuffix(message.runOutcome ?? resolveRunOutcome(message)?.outcome) : ""}
+          </span>
+        ) : null}
         {/* 用户消息显示创建时间 */}
         {message.kind === "user" && message.createdAt ? (
           <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>
@@ -3300,6 +3321,7 @@ function MessageRowBase({
             : <LiveRunProcess message={message} isCancelling={isCancelling} />
           : <SettledRunProcess message={message} />
         : null}
+      {message.seatReceipts?.length ? <SeatReceiptList receipts={message.seatReceipts} /> : null}
       <div className="messageBody">
         {isProgressPlaceholder && !liveFinalAnswer ? (
           <span className="messageProgressText">{isCancelling ? "正在取消" : isQueued ? "等待处理" : "正在处理"}</span>
@@ -3560,6 +3582,85 @@ function PlanBoard({ plan }: { plan: AgentPlanSnapshot }) {
       计划文件：<code>{plan.uri}</code>
     </div>
   );
+}
+
+/**
+ * 逐席位派送回执：一条消息 @ 多个席位时，每个席位单独显示送到了没有。
+ * 未送达/未解析/被拦的席位标红并给原因——漏触发不能再无声无息。
+ */
+function SeatReceiptList({ receipts }: { receipts: SeatDeliveryReceipt[] }) {
+  return (
+    <ul className="seatReceiptList" aria-label="各席位派送回执">
+      {receipts.map((receipt, index) => (
+        <li
+          key={`${receipt.name}-${receipt.agentId ?? ""}-${index}`}
+          className={`seatReceipt ${receipt.state}`}
+          title={receipt.reason ?? seatReceiptLabel(receipt.state)}
+        >
+          <span className="seatReceiptName">@{receipt.name}</span>
+          <span className="seatReceiptState">{seatReceiptLabel(receipt.state)}</span>
+          {receipt.reason ? <span className="seatReceiptReason">{receipt.reason}</span> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function seatReceiptLabel(state: SeatDeliveryReceipt["state"]): string {
+  switch (state) {
+    case "dispatched": return "已送达";
+    case "not_delivered": return "未送达";
+    case "unresolved": return "无此席位";
+    case "blocked": return "未派发";
+    default: return state;
+  }
+}
+
+/**
+ * 展示状态：员工消息不能直接读旧 `status`。
+ *
+ * 历史记录里 51 条模型报错落盘为 `status: done`，直接显示会一直是「已完成」。
+ * 这里用与读侧同一套 `runOutcome` 判定覆盖旧值：结果非 ok 时一律按失败/
+ * 被拦截/中断显示。
+ */
+export function displayStatus(message: ChatMessage): ChatMessage["status"] {
+  if (message.kind !== "agent") return message.status;
+  // 在途消息以实时状态为准，不吃上一轮的结算结果。
+  if (message.status === "running" || message.status === "cancelling") return message.status;
+  // 历史消息没有落盘 runOutcome（51 条模型报错、被拦截那条）：按读侧同一套
+  // 规则重判，不能只看已保存字段，否则聊天里仍显示「已完成」。
+  const outcome = message.runOutcome ?? resolveRunOutcome(message)?.outcome;
+  switch (outcome) {
+    case "model_error":
+    case "intercepted":
+    case "empty_reply":
+      return "error";
+    case "aborted":
+      return "cancelled";
+    default:
+      return message.status;
+  }
+}
+
+/** 已落盘的结果说明；运行中的消息不显示上一轮残留说明。 */
+function liveRunOutcome(message: string | undefined, status: ChatMessage["status"]): string | undefined {
+  if (!message) return undefined;
+  if (status === "running" || status === "cancelling") return undefined;
+  return message;
+}
+
+/**
+ * 结果后缀：只有「生命周期结束但结果不是 ok」时才补，让「已完成」不再掩盖
+ * 模型报错、被拦截、空回复这几种失败（历史记录里 51 条模型报错都曾显示完成）。
+ */
+function outcomeSuffix(outcome: RunOutcome | undefined): string {
+  switch (outcome) {
+    case "model_error": return "（模型错误）";
+    case "intercepted": return "（被拦截）";
+    case "empty_reply": return "（空回复）";
+    case "aborted": return "（已中断）";
+    default: return "";
+  }
 }
 
 function messageStatusLabel(status: ChatMessage["status"]): string {
@@ -4811,6 +4912,13 @@ export function applyEvent(state: AppState, event: RuntimeEvent): AppState {
     return state;
   }
 
+  // 监督可用性是**会话级**状态：必须先在会话过滤之后处理，否则切换会话时
+  // 旧会话的迟到事件会改写新会话的横幅（跨会话覆盖）。
+  if (event.type === "supervision.updated") {
+    if (event.conversationId !== state.conversation.id) return state;
+    return { ...state, supervision: event.availability };
+  }
+
   // For conversation-scoped events, only process if they match the active conversation
   if ("conversationId" in event && event.conversationId !== state.conversation.id) {
     return state;
@@ -4850,8 +4958,14 @@ export function applyEvent(state: AppState, event: RuntimeEvent): AppState {
   }
 
   if (event.type === "permission.requested") {
-    if (state.pendingPermissions.some((permission) => permission.id === event.permission.id)) {
-      return state;
+    // 同 ID 再次送达 = 覆盖（重发的清洗版），原位替换旧载荷。
+    const existingIndex = state.pendingPermissions.findIndex(
+      (permission) => permission.id === event.permission.id,
+    );
+    if (existingIndex >= 0) {
+      const next = [...state.pendingPermissions];
+      next[existingIndex] = event.permission;
+      return { ...state, pendingPermissions: next };
     }
     return { ...state, pendingPermissions: [...state.pendingPermissions, event.permission] };
   }
@@ -4864,8 +4978,15 @@ export function applyEvent(state: AppState, event: RuntimeEvent): AppState {
   }
 
   if (event.type === "elicitation.requested") {
-    if (state.pendingElicitations.some((elicitation) => elicitation.id === event.elicitation.id)) {
-      return state;
+    // 同一 ID 的再次送达是**覆盖**（判定后重发的清洗版），不是重复投递：
+    // 必须用新载荷原位替换，否则前端仍显示首版的旧文字。
+    const existingIndex = state.pendingElicitations.findIndex(
+      (elicitation) => elicitation.id === event.elicitation.id,
+    );
+    if (existingIndex >= 0) {
+      const next = [...state.pendingElicitations];
+      next[existingIndex] = event.elicitation;
+      return { ...state, pendingElicitations: next };
     }
     return { ...state, pendingElicitations: [...state.pendingElicitations, event.elicitation] };
   }
@@ -5002,6 +5123,8 @@ function normalizeState(nextState: AppState): AppState {
     pendingElicitations: nextState.pendingElicitations ?? [],
     agentModelStates: nextState.agentModelStates ?? {},
     agentCommands: nextState.agentCommands ?? {},
+    // 监督可用性必须透传：丢掉这个字段，横幅永远不显示（监督不可用被静默）。
+    supervision: nextState.supervision ?? null,
   };
 }
 

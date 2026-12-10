@@ -1,4 +1,4 @@
-import { hasActiveChannelWatchTriggers, type AgentId, type AgentProfile, type ChatMessage, type ChannelWatchTriggers, type InteractionMode } from "../shared/types.ts";
+import { hasActiveChannelWatchTriggers, type AgentId, type AgentProfile, type ChatMessage, type ChannelWatchTriggers, type InteractionMode, type SupervisionAvailability } from "../shared/types.ts";
 import { assignmentPattern } from "./mention-router.ts";
 import type { EventBus } from "./event-bus.ts";
 import type { AgentRegistry } from "./agent-registry.ts";
@@ -22,6 +22,18 @@ export class ChannelWatchService {
   private readonly knownNames: Set<string>;
   private readonly unsubscribe: () => void;
   private disposed = false;
+  /**
+   * 会话级监督可用性：监督启动不了（未配置、未注册、已停止、本次额度用尽）
+   * 必须能查到，不能静默返回。可用时也记录最近一次判定，便于「为什么没触发」。
+   */
+  private availability: SupervisionAvailability | null = null;
+  /**
+   * 每个监督席位累计的失败次数。用于识别「本次 enqueue 期间是否已经失败」：
+   * 失败计数一旦增长，本次调用就不能再把状态覆盖成 ready。
+   */
+  private readonly failureCount = new Map<AgentId, number>();
+  /** 各监督席位当前这一轮的 runId：失败时用它精确中断。 */
+  private readonly activeSupervisorRuns = new Map<AgentId, string>();
 
   constructor(
     private readonly conversationId: string,
@@ -31,6 +43,11 @@ export class ChannelWatchService {
     eventBus: EventBus,
     profiles: readonly AgentProfile[],
     private readonly workspaceId?: string,
+    /**
+     * 监督可用性变化回调：由会话上下文接到事件总线上，前端据此实时显示/撤下
+     * 「监督不可用」横幅（不靠轮询）。
+     */
+    private readonly onAvailabilityChange?: (availability: SupervisionAvailability) => void,
   ) {
     this.knownNames = new Set(profiles.map((p) => p.name.toLocaleLowerCase()));
     this.knownNames.add("user"); // @user: is the task-closure signal
@@ -64,13 +81,39 @@ export class ChannelWatchService {
         this.onMessageUpdated(event.message);
       } else if (event.type === "run.completed" && "agentId" in event) {
         const completedEvent = event as { agentId: AgentId; resultMessageId: string; suppressFollowupRouting?: boolean };
+        // 监督自己成功跑完一轮 = 监督确实可用；这是「可用」的唯一可靠证据。
+        if (this.triggerContexts.has(completedEvent.agentId)) {
+          this.markAvailable(completedEvent.agentId);
+          this.notifyAvailability();
+        }
         if (!completedEvent.suppressFollowupRouting) {
           this.onAgentCompleted(completedEvent.agentId, completedEvent.resultMessageId);
         }
       } else if (event.type === "run.failed" && "agentId" in event) {
+        // 监督自身跑失败（模型不可用、被拦截）说明监督不可用：必须按监督自己的
+        // 失败事件更新状态，而不是只靠外层 enqueue 抛错捕获——运行是同步启动、
+        // 异步失败的，外层 catch 根本看不到。
+        const failedEvent = event as { agentId: AgentId; runId: string; error?: string; interactionMode?: InteractionMode; runOutcome?: string };
+        if (this.triggerContexts.has(failedEvent.agentId)) {
+          this.failureCount.set(failedEvent.agentId, (this.failureCount.get(failedEvent.agentId) ?? 0) + 1);
+          // 异步失败同样要复位会话状态：运行已结束，会话不能继续停在 running。
+          this.resetSupervisorSession(failedEvent.agentId);
+          this.markUnavailable(
+            failedEvent.agentId,
+            "start_failed",
+            `监督运行失败（${failedEvent.runOutcome ?? "failed"}）：${failedEvent.error ?? "未知原因"}。监督检查没有完成。`,
+          );
+          this.notifyAvailability();
+        }
         // Issue #82: Trigger supervisor when an agent run fails
-        const failedEvent = event as { agentId: AgentId; runId: string; error?: string; interactionMode?: InteractionMode };
         this.onAgentFailed(failedEvent.agentId, failedEvent.runId, failedEvent.error, failedEvent.interactionMode);
+      } else if (event.type === "run.cancelled" && "agentId" in event) {
+        // 取消不是「监督不可用」，只把状态从 running 回落到可用判断。
+        const cancelledEvent = event as { agentId: AgentId };
+        if (this.triggerContexts.has(cancelledEvent.agentId)) {
+          this.markAvailable(cancelledEvent.agentId);
+          this.notifyAvailability();
+        }
       }
     });
   }
@@ -80,6 +123,89 @@ export class ChannelWatchService {
   // RunManager would require expanding AgentRunner's interface with status query
   // methods, which would bloat that abstraction unnecessarily. The query is
   // read-only and does not introduce circular dependencies.
+  /**
+   * 把卡在运行态的监督会话复位到 stopped。
+   *
+   * 背景：监督启动失败时（同步抛错或异步 run.failed），AgentSession 可能已经
+   * 置成 running/starting 而没人再收尾；不复位的话下一次触发会被「非空闲」
+   * 挡掉，界面也看不出真实原因。这里只处理监督席位，且只在它并非 idle 时动作。
+   */
+  private resetSupervisorSession(agentId: AgentId): void {
+    if (!this.agentRegistry.has(agentId)) return;
+    const session = this.agentRegistry.get(agentId);
+    const status = session.getStatus();
+    if (status === "idle" || status === "stopped") return;
+    // 只中断本轮的底层运行，**不把会话置成 stopped**：stop() 会让监督席位永久
+    // 不可再触发（下一轮 tryTrigger 直接 return），用户下一条消息就再也拉不起
+    // 监督。这里用 interrupt/中断式收口，会话回到可再次接受任务的状态。
+    // AgentSession.interrupt() 需要 runId，且启动阶段的同步失败可能还没有
+    // activeRun（interrupt 返回 false、状态仍停在 running）。这里直接走会话的
+    // 收口入口：有 runId 先尝试优雅中断，状态确实没回到可接受任务时再强制收口。
+    const run = this.activeSupervisorRuns.get(agentId);
+    const interruptible = session as unknown as { interrupt?: (runId: string) => boolean };
+    let settled = false;
+    if (run && typeof interruptible.interrupt === "function") {
+      try {
+        settled = interruptible.interrupt(run);
+      } catch {
+        settled = false;
+      }
+    }
+    this.activeSupervisorRuns.delete(agentId);
+    const current = session.getStatus();
+    if (!settled && (current === "running" || current === "starting")) {
+      // 兜底：终止底层进程并把状态落回可再次接受任务的空闲态。
+      (session as unknown as { stop?: () => void; start?: () => void }).stop?.();
+      (session as unknown as { start?: () => void }).start?.();
+    }
+  }
+
+  /**
+   * 当前监督可用性（会话级）。  /**
+   * 当前监督可用性（会话级）。从未触发过监督时返回 null：没有监督配置，
+   * 也就谈不上「不可用」，不能凭空报错。
+   */
+  supervisionAvailability(): SupervisionAvailability | null {
+    return this.availability;
+  }
+
+  /** 记录一次监督启动不了的事实（同一状态内累计次数，状态变化时重置）。 */
+  private markUnavailable(
+    agentId: AgentId,
+    state: SupervisionAvailability["state"],
+    message: string,
+  ): void {
+    const previous = this.availability;
+    const sameState = previous && !previous.available && previous.state === state;
+    const skipped = sameState ? previous.skippedCount + 1 : 1;
+    this.availability = {
+      available: false,
+      state,
+      message,
+      agentId,
+      updatedAt: new Date().toISOString(),
+      skippedCount: skipped,
+    };
+  }
+
+  /** 状态有变化时广播，让前端不必轮询就能显示/撤下横幅。 */
+  private notifyAvailability(): void {
+    if (!this.onAvailabilityChange || !this.availability) return;
+    this.onAvailabilityChange(this.availability);
+  }
+
+  private markAvailable(agentId: AgentId): void {
+    if (this.availability?.available && this.availability.agentId === agentId) return;
+    this.availability = {
+      available: true,
+      state: "ready",
+      message: "监督可用。",
+      agentId,
+      updatedAt: new Date().toISOString(),
+      skippedCount: 0,
+    };
+  }
+
   isChannelTrulyIdle(supervisorId: AgentId): boolean {
     for (const agentId of this.agentRegistry.ids()) {
       if (agentId === supervisorId) continue;
@@ -197,7 +323,17 @@ export class ChannelWatchService {
       if (!this.isChannelTrulyIdle(ctx.agentId)) return;
     }
 
-    if (!this.agentRegistry.has(ctx.agentId)) return;
+    // 以下每个提前返回都必须留下「监督为什么没启动」的记录：静默返回会让
+    // 用户以为监督检查过了、其实根本没运行（真实事故：监工模型不可用，
+    // 51 次检查全部没跑，界面没有任何提示）。
+    if (!this.agentRegistry.has(ctx.agentId)) {
+      this.markUnavailable(
+        ctx.agentId,
+        "not_registered",
+        `会话登记了监督（${ctx.agentId}），但该监督席位未注册，本轮监督检查没有运行。`,
+      );
+      return;
+    }
     const supervisorSession = this.agentRegistry.get(ctx.agentId);
 
     if (options?.relaxIdleCheck) {
@@ -205,24 +341,90 @@ export class ChannelWatchService {
       // previous runtime error. AgentSession.send() can move an error-state
       // session back to running as long as no process is active.
       const status = supervisorSession.getStatus();
-      if (status === "stopped") return;
+      if (status === "stopped") {
+        this.markUnavailable(
+          ctx.agentId,
+          "stopped",
+          "监督席位已停止，本轮监督检查没有运行；请重新启用监督席位后再让它接管协作。",
+        );
+        return;
+      }
     } else {
-      // Agent-completion triggered: supervisor must be idle
-      if (supervisorSession.getStatus() !== "idle") return;
+      // Agent-completion triggered: supervisor must be idle. 非空闲是正常的
+      // 时序（上一轮监督还在跑），不算「不可用」，不覆盖可用性记录。
+      if (supervisorSession.getStatus() !== "idle") {
+        if (supervisorSession.getStatus() === "stopped") {
+          this.markUnavailable(
+            ctx.agentId,
+            "stopped",
+            "监督席位已停止，本轮监督检查没有运行；请重新启用监督席位后再让它接管协作。",
+          );
+        }
+        return;
+      }
     }
 
+    // 注意：这里不能提前标 ready。真正「监督可用」的证据是运行创建成功，
+    // 提前标会让启动失败（会话 throw）后仍留下 available=true / ready。
     const now = Date.now();
     if (now - ctx.lastEnqueueTime < ctx.debounceMs) return;
 
-    if (ctx.triggerCount >= ctx.maxTriggers) return;
+    if (ctx.triggerCount >= ctx.maxTriggers) {
+      // 额度用尽是配置层面的限制，必须显式说明，而不是让人以为监督还在看着。
+      this.markUnavailable(
+        ctx.agentId,
+        "over_budget",
+        `监督在本会话已达到触发上限（${ctx.maxTriggers} 次），后续变动不再自动检查。`,
+      );
+      this.notifyAvailability();
+      return;
+    }
+
+    const isLast = ctx.triggerCount + 1 >= ctx.maxTriggers;
+    const prompt = buildSupervisorPrompt(ctx.agentId, ctx.triggerCount + 1, isLast, ctx.maxTriggers);
+
+    // 失败计数基线：enqueue 期间（同步事件 / 微任务里）收到的 run.failed
+    // 会让这个计数变大，说明本次启动其实失败了。
+    const failuresBefore = this.failureCount.get(ctx.agentId) ?? 0;
+    try {
+      const run = this.runManager.enqueue(ctx.agentId, prompt, sourceMessage, "supervisor");
+      if (run && typeof (run as { id?: unknown }).id === "string") {
+        this.activeSupervisorRuns.set(ctx.agentId, (run as { id: string }).id);
+      }
+    } catch (error: unknown) {
+      // 同步启动失败：底层会话可能已把自己置成 running/starting，必须复位，
+      // 否则监督席位表面「不可用」、内里一直卡在运行中，下一轮永远进不来。
+      this.resetSupervisorSession(ctx.agentId);
+      // 启动失败（会话不可用、运行时抛错）必须留下不可用状态，且不消耗额度：
+      // 否则界面会一直显示「监督可用」，实际一次都没跑起来。
+      this.markUnavailable(
+        ctx.agentId,
+        "start_failed",
+        `监督启动失败：${error instanceof Error ? error.message : String(error)}。本轮监督检查没有运行。`,
+      );
+      this.notifyAvailability();
+      return;
+    }
 
     ctx.triggerCount += 1;
     ctx.lastEnqueueTime = now;
+    // enqueue 正常返回不代表监督能跑：RunManager 可能在同步/微任务里就发出
+    // run.failed（启动阶段失败），此时它已经把状态标成不可用。不能无条件再
+    // 覆盖成 ready——这是「失败后又 ready」重复三轮的根因。
+    // 只有「本次调用期间没有出现失败」才把状态拉回可用。
+    const failed = (this.failureCount.get(ctx.agentId) ?? 0) !== failuresBefore;
+    if (!failed) {
+      this.markAvailable(ctx.agentId);
+      this.notifyAvailability();
+    }
+  }
 
-    const isLast = ctx.triggerCount >= ctx.maxTriggers;
-    const prompt = buildSupervisorPrompt(ctx.agentId, ctx.triggerCount, isLast, ctx.maxTriggers);
-
-    this.runManager.enqueue(ctx.agentId, prompt, sourceMessage, "supervisor");
+  /**
+   * 监督配置存在但一个可触发的监督上下文都没有时，也要能查出「不可用」。
+   * 由会话上下文在配置监督席位后主动调用一次。
+   */
+  reportUnconfigured(agentId: AgentId, reason: string): void {
+    this.markUnavailable(agentId, "unconfigured", reason);
   }
 }
 

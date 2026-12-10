@@ -8,14 +8,17 @@ import type {
   AgentPlanSnapshot,
   PersistedProcessTimelineEntry,
   NewChatMessage,
+  RunOutcomeDetail,
   RunResult,
+  RunTerminalFailure,
   RuntimeEvent,
 } from "../shared/types.ts";
 import { randomBytes } from "node:crypto";
 import type { EventBus } from "./event-bus.ts";
 import type { MessageStore } from "./message-store.ts";
 import { parseJsonObjects } from "./json-stream-parser.ts";
-import { isAgentRunCancelledError } from "./agent-runtime.ts";
+import { isAgentRunCancelledError, terminalFailureOf } from "./agent-runtime.ts";
+import { classifyRunFailure, classifyTerminalFailure, settleRunResult } from "./run-outcome.ts";
 import { appendTransientProcessActivity, buildPersistedProcessTimeline, withoutAnswerGroup } from "../shared/process-activity.ts";
 
 const TERMINAL_RUN_RETENTION_MS = 5 * 60 * 1000;
@@ -65,6 +68,8 @@ export type ManagedRun = {
   excludedAnswerGroup?: string;
   /** Attachments from the source message, passed to the runtime. */
   sourceAttachments?: MessageAttachment[];
+  /** 运行结果（与 status 生命周期分开记），结算时写入消息。 */
+  outcome?: RunOutcomeDetail;
 };
 
 export type RunManagerOptions = {
@@ -309,10 +314,13 @@ export class RunManager {
         ? `${this.resolveAgentLabel(run.agentId)} 排队任务已取消。`
         : `${this.resolveAgentLabel(run.agentId)} 运行已中断。`;
 
+    run.outcome = { outcome: "aborted", reason: "cancelled", message: contentText };
     const updated = this.options.messages.update(run.resultMessageId, {
       content: contentText,
       status: "cancelled",
       runStatus: "cancelled",
+      runOutcome: "aborted",
+      runOutcomeDetail: run.outcome,
       ...this.settleProcessFields(run),
       completedAt: run.completedAt,
       startedAt: run.startedAt,
@@ -356,10 +364,18 @@ export class RunManager {
     this.chunkBuffers.delete(run.id);
     this.lastToolNames.delete(run.id);
     this.appendActivity(run, "Cancelled by user before start.");
+    const discardedOutcome: RunOutcomeDetail = {
+      outcome: "aborted",
+      reason: "discarded",
+      message: "排队任务已被全局停止丢弃。",
+    };
+    run.outcome = discardedOutcome;
     const updated = this.options.messages.update(run.resultMessageId, {
       discarded: true,
       status: "cancelled",
       runStatus: "cancelled",
+      runOutcome: "aborted",
+      runOutcomeDetail: discardedOutcome,
       ...this.settleProcessFields(run),
       completedAt: run.completedAt,
     });
@@ -483,7 +499,7 @@ export class RunManager {
         run.sourceMessage.approvalMode ?? "ask",
       );
     } catch (error: unknown) {
-      this.fail(run, error instanceof Error ? error.message : String(error));
+      this.fail(run, error instanceof Error ? error.message : String(error), terminalFailureOf(error));
       return;
     }
 
@@ -494,7 +510,7 @@ export class RunManager {
           this.markCancelled(run, "during execution", error.userMessage);
           return;
         }
-        this.fail(run, error instanceof Error ? error.message : String(error));
+        this.fail(run, error instanceof Error ? error.message : String(error), terminalFailureOf(error));
       });
   }
 
@@ -511,12 +527,32 @@ export class RunManager {
     this.active.delete(run.agentId);
     this.chunkBuffers.delete(run.id);
     this.lastToolNames.delete(run.id);
-    this.appendActivity(run, "运行已完成。");
-
-    const updated = this.options.messages.update(run.resultMessageId, {
+    // 生命周期 completed 只表示 runtime 正常落定；结果由 settleRunResult 判定。
+    // 结构约束（本轮做死）：新运行结算**只看结构化终态事件与交付事实**，
+    // 不扫描正文——正文里的历史引文、错误原文、附录告警都不会改变结论。
+    const outcome = settleRunResult({
       content: runResult.content,
-      status: "done",
+      ...(runResult.failure ? { failure: runResult.failure } : {}),
+      ...(runResult.rawOutput ? { rawOutput: runResult.rawOutput } : {}),
+      ...(runResult.deliveryGuard ? { deliveryGuard: runResult.deliveryGuard } : {}),
+    });
+    run.outcome = outcome;
+
+    // 清洗必须**前置到所有输出之前**：activity（run.activity 事件 + 落盘过程区）、
+    // content、详情、run.failed 共用同一份清洗结果，任何一个出口都不能带被拒原文。
+    const safeOutcome = sanitizeDeliveryBlockedOutcome(outcome, runResult.content);
+    const settledContent = safeOutcome.deliveryBlocked
+      ? `${this.resolveAgentLabel(run.agentId)} ${safeOutcome.message}`
+      : runResult.content;
+    this.appendActivity(run, safeOutcome.outcome === "ok"
+      ? "运行已完成。"
+      : `运行结束但没有可用回复：${safeOutcome.message ?? safeOutcome.reason ?? safeOutcome.outcome}`);
+    const updated = this.options.messages.update(run.resultMessageId, {
+      content: settledContent,
+      status: outcome.outcome === "ok" ? "done" : "error",
       runStatus: "completed",
+      runOutcome: safeOutcome.outcome,
+      runOutcomeDetail: safeOutcome,
       ...this.settleProcessFields(run),
       completedAt: run.completedAt,
       startedAt: run.startedAt,
@@ -531,6 +567,25 @@ export class RunManager {
       // 无结算快照时不携带该字段，客户端保留实时活动、不剔除部分回答。
       ...(run.excludedAnswerGroup !== undefined ? { excludedAnswerGroup: run.excludedAnswerGroup } : {}),
     });
+
+    // 结果语义必须贯通消费者：非成功结果不能发 run.completed，也不能触发
+    // 后续指派路由或监工检查（否则一条「模型报错」会被当成员工完成来收尾）。
+    if (safeOutcome.outcome !== "ok") {
+      this.publish({
+        type: "run.failed",
+        conversationId: this.options.conversationId,
+        agentId: run.agentId,
+        runId: run.id,
+        // 事件里的 error 与落盘详情同源（已清洗），不许把被拒正文发出去。
+        error: safeOutcome.message ?? safeOutcome.reason ?? safeOutcome.outcome,
+        interactionMode: run.interactionMode,
+        runOutcome: safeOutcome.outcome,
+      });
+      this.startNext(run.agentId);
+      this.releaseRun(run);
+      return;
+    }
+
     this.publish({
       type: "run.completed",
       conversationId: this.options.conversationId,
@@ -551,7 +606,7 @@ export class RunManager {
   // be auto-routed), and run.failed events are not subscribed to by
   // ChannelWatchService. If a future change adds routing subscribers to run.failed,
   // add the suppressFollowupRouting check here to match complete().
-  private fail(run: ManagedRun, error: string): void {
+  private fail(run: ManagedRun, error: string, terminalFailure?: RunTerminalFailure): void {
     if (run.status === "cancelled") {
       return;
     }
@@ -560,7 +615,26 @@ export class RunManager {
       return;
     }
     const errorSummary = summarizeRunError(error);
+    // 失败细分：输出守卫/路由上下文守卫 → intercepted；模型层报错 → model_error；
+    // 其余运行时故障沿用 model_error 之外的通用失败（reason=runtime_failure）。
+    // 结构化终态优先（异常路径上 runtime 已经说清了原因，例如 cyber_policy），
+    // 其次才是正文/错误文本判定。
+    // 空回复是独立类别：运行时正常落定但没有任何正文，不是模型错误。
+    // 只有「运行正常落定但没有正文」才算空回复。HTTP/网关类异常里提到
+    // "empty response" 是上游故障，不是空回复，不能被误归成 empty_reply。
+    const transportFailure = /\b(?:HTTP \d{3}|\b5\d{2}\b|Bad Gateway|Service Unavailable|Gateway Timeout|ECONNRESET|ETIMEDOUT|socket hang up)/i.test(error);
+    const emptyReply = !terminalFailure && !transportFailure && /no final answer/i.test(error)
+      ? { outcome: "empty_reply" as const, reason: "empty_content", message: errorSummary, source: "content" as const }
+      : null;
+    const failure = emptyReply
+      ?? (terminalFailure ? classifyTerminalFailure(terminalFailure) : null)
+      ?? classifyRunFailure(`${error}\n${errorSummary}`) ?? {
+        outcome: "model_error" as const,
+        reason: "runtime_failure",
+        message: errorSummary,
+      };
     run.status = "failed";
+    run.outcome = failure;
     run.completedAt = new Date().toISOString();
     this.active.delete(run.agentId);
     this.chunkBuffers.delete(run.id);
@@ -571,6 +645,8 @@ export class RunManager {
       content: `${this.resolveAgentLabel(run.agentId)} 运行失败：${errorSummary}`,
       status: "error",
       runStatus: "failed",
+      runOutcome: failure.outcome,
+      runOutcomeDetail: failure,
       ...this.settleProcessFields(run),
       completedAt: run.completedAt,
       startedAt: run.startedAt,
@@ -1084,6 +1160,32 @@ function truncateActivity(activity: AgentActivityEvent): AgentActivityEvent {
     };
   }
   return activity;
+}
+
+/**
+ * 交付被拒时的可展示摘要：用固定文案，**不复用运行时错误消息**。
+ * 运行时的错误消息可能回显被拒正文；只保留判定原因（reason）这种短元数据。
+ *
+ * 清洗必须覆盖**所有**会对外暴露该消息的位置：落盘 content、
+ * runOutcomeDetail.message、run.failed 事件的 error 字段。
+ */
+function deliveryBlockedSummary(outcome: RunOutcomeDetail, rejectedContent: string): string {
+  const reason = outcome.reason?.trim();
+  // 原因本身若是大段文本（可能含原文），一律不展示。
+  const safeReason = reason && reason.length <= 60 && !rejectedContent.includes(reason) ? `（${reason}）` : "";
+  return `回复被 Orbit 交付守卫拦截，未交付给会话${safeReason}。`;
+}
+
+/**
+ * 把交付被拒的结果「洗一遍」：详情里的 message 也换成固定摘要。
+ * 返回的对象同时用于落盘与事件，保证两处都干净。
+ */
+function sanitizeDeliveryBlockedOutcome(
+  outcome: RunOutcomeDetail,
+  rejectedContent: string,
+): RunOutcomeDetail {
+  if (!outcome.deliveryBlocked) return outcome;
+  return { ...outcome, message: deliveryBlockedSummary(outcome, rejectedContent) };
 }
 
 function summarizeRunError(error: string): string {

@@ -10,6 +10,7 @@ import type {
   WorkTaskStatus,
 } from "../shared/types.ts";
 import { assignmentPattern } from "./mention-router.ts";
+import { isRunFailureOutcome, resolveRunOutcome } from "./run-outcome.ts";
 
 export type ConversationMessages = {
   conversation: Conversation;
@@ -152,9 +153,26 @@ function findTaskRootId(
   return fallback.id;
 }
 
+/**
+ * 运行的「有效」状态：生命周期 + 结果判定合成三态。
+ * 供任务结论、按席位汇总与后续统计共用，保证同一套判定。
+ */
+function effectiveRunStatus(run: ChatMessage): WorkTaskRunStatus {
+  const base = runStatus(run);
+  if (base !== "completed") return base;
+  const outcome = resolveRunOutcome(run)?.outcome;
+  return outcome !== undefined && outcome !== "ok" ? "failed" : "completed";
+}
+
 function taskStatus(runs: ChatMessage[]): WorkTaskStatus {
   if (runs.some((run) => run.runStatus === "running" || run.runStatus === "queued" || !run.completedAt)) return "running";
   if (runs.some((run) => run.runStatus === "failed")) return "failed";
+  // 结果非 ok（模型报错 / 被拦截 / 空回复）同样是失败任务，否则完成率与
+  // 中位时长会把失败运行当成完成统计。取消不是失败：取消走下面的既有分支。
+  if (runs.some((run) => {
+    const outcome = resolveRunOutcome(run)?.outcome;
+    return outcome !== undefined && outcome !== "ok" && outcome !== "aborted";
+  })) return "failed";
 
   // Cancelling a queued run is branch-level cleanup and must not override work
   // that subsequently completed. A cancellation that actually started remains
@@ -166,6 +184,12 @@ function taskStatus(runs: ChatMessage[]): WorkTaskStatus {
   const latestOutcome = [...outcomeRuns].sort((a, b) =>
     (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt)
   ).at(-1);
+  // 先按结果修正每一条终态运行的状态：completed 生命周期但结果非 ok
+  // （模型报错 / 被拦截 / 空回复）实际是失败，否则下面的「最新结论」与
+  // 汇总会把它当成完成（历史上 51 条就是这样被算进 52 完成 0 失败）。
+  // 取消不是失败：保持 cancelled 语义。
+  const effectiveOutcome = latestOutcome ? effectiveRunStatus(latestOutcome) : undefined;
+  if (effectiveOutcome === "failed") return "failed";
   return latestOutcome?.runStatus === "cancelled" ? "cancelled" : "completed";
 }
 
@@ -196,7 +220,7 @@ function aggregateAgents(runs: ChatMessage[], agentLabels: ReadonlyMap<AgentId, 
   return Array.from(byAgent, ([agentId, agentRuns]) => ({
     agentId,
     label: agentLabels.get(agentId) ?? agentId,
-    status: runStatus(agentRuns.at(-1)!),
+    status: effectiveRunStatus(agentRuns.at(-1)!),
     durationMs: agentRuns.reduce((total, run) => {
       const startedAt = run.startedAt ?? run.createdAt;
       return total + Math.max(0, Date.parse(run.completedAt ?? now.toISOString()) - Date.parse(startedAt));
@@ -225,7 +249,7 @@ function buildTaskRuns(
         id: run.id,
         agentId: run.agentId,
         label: agentLabels.get(run.agentId) ?? run.agentId,
-        status: runStatus(run),
+        status: effectiveRunStatus(run),
         startedAt,
         completedAt: run.completedAt,
         durationMs: startedAt ? Math.max(0, Date.parse(run.completedAt ?? now.toISOString()) - Date.parse(startedAt)) : 0,
@@ -268,6 +292,9 @@ function runStatus(run: ChatMessage): WorkTaskRunStatus {
   if (run.runStatus === "running" || !run.completedAt) return "running";
   if (run.runStatus === "failed") return "failed";
   if (run.runStatus === "cancelled") return "cancelled";
+  // 生命周期 completed 但结果非 ok（模型报错 / 被守卫拦截 / 空回复）按失败统计，
+  // 否则工作时长与完成率会把失败运行算成完成。
+  if (isRunFailureOutcome(resolveRunOutcome(run)?.outcome)) return "failed";
   return "completed";
 }
 

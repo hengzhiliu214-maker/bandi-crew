@@ -1613,10 +1613,14 @@ test("ACP refusal becomes an actionable model error", async () => {
   await assert.rejects(handle.result, /ACP refused the request\.[\s\S]*建议：请切换到其他可用模型/);
 });
 
-test("provider capacity responses become actionable errors", async () => {
+test("capacity wording in the answer is no longer turned into an error", async () => {
+  // 结构约定：新运行的结果只来自结构化事件。正文若只是这句容量文案，
+  // ACP 层不得据此抛错（旧行为会生成「原始报错 + 建议」异常）。
   const fake = fakeConnector({ answerText: "Selected model is at capacity." });
   const handle = runAcp(runOptions(), definition, fake.connector);
-  await assert.rejects(handle.result, /原始报错：Selected model is at capacity\.[\s\S]*建议：当前模型容量已满/);
+  await assert.doesNotReject(handle.result);
+  assert.equal(await handle.result, "Selected model is at capacity.");
+  assert.equal(await handle.terminalFailure, null);
 });
 
 test("resource_link fields come exclusively from the validated attachment metadata", () => {

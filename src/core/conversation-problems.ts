@@ -5,6 +5,7 @@ import type {
   ConversationGraphProblemItem,
   ConversationGraphProblems,
 } from "../shared/types.ts";
+import { resolveRunOutcome } from "./run-outcome.ts";
 
 /**
  * 问题台派生层：从落盘消息字段中抽取「阻碍」条目并按指纹保守判同成簇。
@@ -103,7 +104,10 @@ function extractMessageProblems(
   let seq = 0;
   const nextId = () => `${node.id}#problem-${seq++}`;
 
-  if (message.kind === "agent" && message.runStatus === "failed") {
+  // 运行结果非 ok 一律进问题板：模型报错、被守卫拦截、空回复都曾是
+  // 「runStatus completed」，只认 runStatus === failed 会漏掉它们。
+  const runOutcome = message.kind === "agent" ? resolveRunOutcome(message) : undefined;
+  if (message.kind === "agent" && (message.runStatus === "failed" || (runOutcome && runOutcome.outcome !== "ok" && runOutcome.outcome !== "aborted"))) {
     items.push({
       ...base,
       id: nextId(),

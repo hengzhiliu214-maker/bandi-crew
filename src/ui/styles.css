@@ -1368,6 +1368,84 @@ button:active:not(:disabled) {
   font-weight: 500;
 }
 
+/* 会话级监督不可用横幅：监督启动不了必须显式可见，不能静默。 */
+.supervisionBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 24px 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--warning, #f59e0b);
+  border-radius: 8px;
+  background: var(--warning-subtle, #fffbeb);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.supervisionBanner strong {
+  color: var(--warning, #b45309);
+}
+
+.supervisionCount {
+  color: var(--text-muted);
+}
+
+/* 逐席位派送回执：未送达/无此席位/未派发必须显眼，不能与成功同样平淡。 */
+.seatReceiptList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.seatReceipt {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-weak, #e5e7eb);
+  background: var(--surface-subtle, #f8fafc);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.seatReceiptName {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.seatReceiptState {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.seatReceiptReason {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.seatReceipt.not_delivered,
+.seatReceipt.unresolved,
+.seatReceipt.blocked {
+  border-color: var(--danger, #dc2626);
+  background: var(--danger-subtle, #fef2f2);
+}
+
+.seatReceipt.not_delivered .seatReceiptState,
+.seatReceipt.unresolved .seatReceiptState,
+.seatReceipt.blocked .seatReceiptState {
+  color: var(--danger, #dc2626);
+}
+
 .messageBody {
   overflow-wrap: anywhere;
   color: var(--text-secondary);

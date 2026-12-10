@@ -10,6 +10,7 @@ import type {
 } from "../shared/types.ts";
 import { INTERNAL_SUPERVISOR_ID } from "./agent-profiles.ts";
 import { assignmentPattern } from "./mention-router.ts";
+import { isRunFailureOutcome, resolveRunOutcome } from "./run-outcome.ts";
 import { buildProblemBoard, emptyProblems } from "./conversation-problems.ts";
 import { buildConversationSessions, emptySessions } from "./conversation-sessions.ts";
 import { emptyCheckpoints } from "./conversation-checkpoints.ts";
@@ -300,6 +301,10 @@ function runStatus(run: ChatMessage): ConversationGraphNodeStatus {
   if (run.runStatus === "running" || !run.completedAt) return "running";
   if (run.runStatus === "failed") return "failed";
   if (run.runStatus === "cancelled") return "cancelled";
+  // 生命周期 completed 不等于成功：结果判定为非 ok（模型报错、被守卫拦截、
+  // 空回复）的已在途记录按失败显示。旧记录没有 runOutcome 字段时按同一套
+  // 规则重放判定，保证历史上被记成完成的模型报错不再显示为完成。
+  if (isRunFailureOutcome(resolveRunOutcome(run)?.outcome)) return "failed";
   return "completed";
 }
 

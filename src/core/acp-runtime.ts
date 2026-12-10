@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
+import { redactStructuredValue } from "./body-redaction.ts";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -47,21 +48,59 @@ import type {
   AgentReasoningStateSnapshot,
   AgentRuntimeKind,
   MessageAttachment,
+  RunTerminalFailure,
 } from "../shared/types.ts";
 import { AgentRunCancelledError, type AgentRuntime, type AgentRuntimeRunHandle, type AgentRuntimeRunOptions } from "./agent-runtime.ts";
 import { interruptProcessTree } from "./process-tree.ts";
 import { extractReadableText } from "./ansi-text-extractor.ts";
 import {
   AcpStderrForwarder,
+  BoundedTextTail,
   createAcpFrameLimitTransform,
+  DEFAULT_ACP_STDERR_LIMIT_BYTES,
 } from "./acp-output-guard.ts";
 import { AcpConnectionPool } from "./acp-connection-pool.ts";
+import { classifyTerminalFailure, matchInterceptionNotice, matchRawTerminalError } from "./run-outcome.ts";
 
 /**
  * 取消宽限期：interrupt 先发 session/cancel 优雅取消；超过该时限仍未结算的
  * 回合强制销毁连接并收口结果，避免运行永久停留在取消中（issue #136）。
  */
 export const CANCEL_GRACE_MS = 10_000;
+
+/** 协议字段：类型/路由元数据不参与正文替换（enum 的展示文字例外，需清洗）。 */
+const PROTOCOL_FIELD_KEYS = new Set([
+  "type", "format", "const", "oneOf", "anyOf", "allOf", "$ref", "$id",
+  "mode", "method", "schema", "id", "runId", "sessionId", "toolCallId", "elicitationId",
+  "url", "mimeType", "kind",
+]);
+
+/** 正文片段在 JSON 序列化后的等价形态。 */
+function jsonEscapedForms(body: string): string[] {
+  const forms = new Set<string>();
+  const quoteOnly = body.replace(/"/g, '\\"');
+  if (quoteOnly !== body) forms.add(quoteOnly);
+  try {
+    const doubleEncoded = JSON.stringify(body).slice(1, -1);
+    if (doubleEncoded !== body) forms.add(doubleEncoded);
+  } catch {
+    // 序列化失败时只用引号转义形态。
+  }
+  return [...forms];
+}
+
+
+/** 源头脱敏时替换正文副本的占位文本。 */
+const REJECTED_PLACEHOLDER = "［内容未交付］";
+
+/**
+ * 达到该长度视为"整条正文/整行"，允许在字段内部按子串替换；
+ * 短于它的正文只做整串匹配（`ok` 不能把 `book` 切坏）。
+ */
+const WHOLE_BODY_MIN_LENGTH = 8;
+
+/** 审批字段的截断窗口：超过它就截断成 497 + "...". */
+const TRUNCATION_WINDOW = 500;
 
 export type AcpRunOptions = AgentRuntimeRunOptions;
 
@@ -262,12 +301,54 @@ export function runAcp(
   let closed = false;
   let forcedCancelled = false;
   let cancelTimer: NodeJS.Timeout | null = null;
+  // 结构化终态采集分两路，不能混：
+  //  - eventText：运行事件（stderr 上的策略拦截、进程诊断）。这些是运行时
+  //    自己发出的信号，可以作为终态证据；
+  //  - answerText：本回合最终答案正文。正文可能只是**引用**历史上的错误
+  //    （正常报告），所以它只用于识别「整段就是错误信封」的形态，绝不直接
+  //    当作策略拦截证据（否则正常报告会被判成本轮 intercepted）。
+  const terminalFailureTail = new BoundedTextTail(DEFAULT_ACP_STDERR_LIMIT_BYTES);
+  /** 异常路径上收集到的结构化终态（多层 cause 的 code 等）。 */
+  const terminalFailureCandidates: RunTerminalFailure[] = [];
   const answerState = createAnswerState();
   const turnState = createTurnState();
   const toolStates = new Map<string, ToolState>();
 
+  // 已记入快照的延迟分块：重复 flush 不能重复记录。
+  const notedDeferredChunks = new Set<(typeof answerState.deferredChunks)[number]>();
   const connectorOptions: AcpRunOptions = {
     ...options,
+    // 交互请求发起前把延迟的正文分块落地，保证清洗快照是最新的。
+    flushProducedAnswer: () => {
+      // 只把**已到达的延迟分块**记为"已产生正文"（供交互请求清洗），
+      // 绝不提升为本轮输出：回放阶段的历史回答不能提前 emit。
+      // 必须**按消息分别记录**：拼接成一段会丢掉消息边界，清洗时匹配不到。
+      if (!options.noteProducedAnswerText) return;
+      // 逐个分块记录（带 messageId）：合并后的整条与每个分块都要能被清洗匹配，
+      // 审批可能只复制其中**一个分块**。
+      // 但每个分块只能记**一次**：重复 flush 会把同一段正文追加两遍，
+      // 拼出来的整条就不是原文，清洗反而匹配不上。
+      const noted = notedDeferredChunks;
+      for (const chunk of answerState.deferredChunks) {
+        if (noted.has(chunk)) continue;
+        noted.add(chunk);
+        // 只记**正文**分块：过程说明（progress）不是交付正文，
+        // 记进去会污染正文片段集合，清洗反而失配。
+        if (chunk.disposition === "progress") continue;
+        const text = chunk.update.content.text;
+        if (!text) continue;
+        options.noteProducedAnswerText(text, getAgentMessageId(chunk.update));
+      }
+    },
+    // 终态采集的真实写入入口：connector 在本回合里经由 onOutput 交出来的
+    // 每一段文本（含 stderr 上的策略拦截说明、进程诊断）都进缓冲区，
+    // 回合结束后由 resolveTerminalFailure() 统一解析。没有这一步，
+    // 缓冲区永远是空的，cyber_policy 这类终态就采集不到。
+    onOutput: (text: string) => {
+      terminalFailureTail.append(text);
+      // 运行日志是诊断，不是正文：带诊断标记，避免被归并进正文组。
+      options.onOutput?.(text, undefined, { diagnostic: true });
+    },
     requestPermission: options.requestPermission
       ? async (request) => {
         const decision = await options.requestPermission!(request);
@@ -303,6 +384,46 @@ export function runAcp(
   // 重试恢复（issue #141）会销毁坏连接并重新 acquire，connection 必须可替换；
   // close/interrupt 等闭包读取该变量，始终作用于当前连接。
   let connection = connector(connectorOptions, handleSessionUpdateNotification);
+
+  /**
+   * 本回合明确报告的非成功终态，没有则为 null。
+   *
+   * 判定顺序（与结算层同一套优先级）：
+   *  1. 运行事件里的结构化错误码（cyber_policy 等）；
+   *  2. 运行事件里的策略拦截原文（明确措辞才算）；
+   *  3. 最终答案整段就是一个错误信封（含 JSON 错误对象）。
+   * 正文只参与第 3 条，且必须是「整段信封」——正文里引用历史报错不算。
+   */
+  const resolveTerminalFailure = (): RunTerminalFailure | null => {
+    // 异常路径上的结构化终态优先（它是 runtime 自己给的原因）。
+    const fromError = terminalFailureCandidates.at(-1);
+    if (fromError) return fromError;
+    const events = terminalFailureTail.text();
+
+    // 直接带上已分类的结果：matchRawTerminalError 已经把「码 + 类型」一起归类，
+    // 只回 reason 会在结算层丢掉类型信息、把策略拦截退化成 model_error。
+    const byCode = matchRawTerminalError(events);
+    if (byCode) {
+      // 类别以已分类结果为准（category 是结果类别，结算层直接采用）；
+      // type 只在内层错误对象提供了策略类型时随行，避免被外层事件类别覆盖。
+      return {
+        reason: byCode.reason ?? "runtime_failure",
+        message: byCode.message,
+        category: byCode.outcome,
+      };
+    }
+
+    // 策略拦截说明只在「运行事件」里才算本轮信号，且必须在事件流里自成一
+    // 段：正常报告的正文里会**引用**历史拦截原文（引用块、清单、加解释），
+    // 那种形态不能当成本轮拦截。
+    const notice = isStandalonePolicyNotice(events) ? matchInterceptionNotice(events) : null;
+    if (notice) return { reason: notice.reason ?? "intercepted", message: notice.message };
+
+    // 到此为止：结构化终态（异常对象 / 错误事件 / 策略拦截事件）都没有给出原因。
+    // **终态判定到此结束，绝不扫描最终答案正文**——正文里的历史引文、错误原文、
+    // 附录告警都不参与判定（正文扫描只保留在无 runOutcome 的历史重判里）。
+    return null;
+  };
 
   let resolveSessionId!: (sessionId: string | null) => void;
   let sessionIdSettled = false;
@@ -351,7 +472,7 @@ export function runAcp(
       cancelTimer = null;
     }
     resolveSessionId(activeSessionId);
-    options.onOutput?.(`${definition.displayName} ${diagnostic}。`);
+    options.onOutput?.(`${definition.displayName} ${diagnostic}。`, undefined, { diagnostic: true });
     close(true);
     rejectForcedCancel(new AgentRunCancelledError(
       `${definition.displayName} ACP turn was force-cancelled: ${diagnostic}`,
@@ -359,6 +480,9 @@ export function runAcp(
     ));
   };
 
+  // 本回合是否以「正常结算」结束：异常分支（prompt 抛错、无最终正文、守卫
+  // 拒绝）不算，终态判定据此区分「运行时信号的正常答案」与「错误现场文本」。
+  let turnCompletedCleanly = false;
   const turn = (async () => {
     let succeeded = false;
     const initializeRequest = createAcpInitializeRequest();
@@ -420,21 +544,40 @@ export function runAcp(
 
       // 旧版 CodeBuddy 不提供 agentPhase。只有 prompt 正常结算且始终没有边界
       // 时才接纳缓冲文本；异常、取消或拒绝路径绝不会把历史回放当成本轮答案。
-      flushDeferredAnswerChunks(answerState, turnState, options, definition);
+      flushDeferredAnswerChunks(answerState, turnState, options, definition, notedDeferredChunks);
 
       const selection = selectFinalAnswer(answerState);
       const answer = selection.text.trim();
       if (!answer) {
         throw new Error(`${definition.displayName} ACP completed with ${response.stopReason} but no final answer.`);
       }
-      const providerError = normalizeProviderAnswer(answer, definition.displayName);
-      if (providerError) throw providerError;
       // 结算快照：流式期间所有文本（含将成为最终回复的文本）都以增量形式进入
       // 过程区；结算时剔除归入最终回复的分组文本，整体替换，保证不重复、不残留。
       emitProcessTextSnapshot(options, answerState, selection.group);
       succeeded = true;
+      turnCompletedCleanly = true;
       return answer;
     } catch (error: unknown) {
+      // 异常分支同样要把现场留给终态判定：prompt 直接抛错（ACP 错误响应、
+      // 进程中断、守卫拒绝）时，错误里可能就带着 cyber_policy 之类的结构化
+      // 信息。只留**结构化部分**（错误码/错误对象），不留散文式 message——
+      // 否则用户可见的正文可能被当成策略拦截证据。
+      const failureText = errorToTerminalText(error, { structuredOnly: true });
+
+      // 只有带结构化错误码的错误才算「运行事件」；否则不追加——普通异常文本
+      // （例如 "completed but no final answer"）不是终态证据，具体分类交给结算层。
+      // 判定「是否含结构化信号」要与 structuredOnlyOrRaw 同一口径：
+      // `failed with cyber_policy` 这类散文式 cause 也是结构化信号。
+      if (failureText.trim()) {
+        terminalFailureTail.append(failureText);
+      }
+      // 异常对象本身的结构化信息（含多层 cause）单独进入终态候选：
+      // structuredOnly 会丢掉纯散文 cause，这里把结构化终态直接记下来，
+      // 由 resolveTerminalFailure 优先使用。
+      const structuredFailure = terminalFailureFromError(error);
+      if (structuredFailure) {
+        terminalFailureCandidates.push(structuredFailure);
+      }
       // Cancellation can happen during initialize/session setup, before the
       // prompt response has a chance to report stopReason=cancelled.
       if (cancelled) throw cancellationError();
@@ -473,6 +616,12 @@ export function runAcp(
     },
     result,
     sessionId,
+    // 与 result 分开挂：result 失败（守卫拒绝/取消）时同样要给出一份可读的
+    // 终态，不能让调用方拿不到原因。这里始终 resolve，绝不 reject。
+    terminalFailure: result.then(
+      () => resolveTerminalFailure(),
+      () => resolveTerminalFailure(),
+    ),
   };
 }
 
@@ -818,7 +967,7 @@ async function restoreOrRecoverSession(
       );
       options.onOutput?.(classification === "recoverable"
         ? `${definition.displayName} 会话恢复时连接中断，已在新连接上恢复原会话。`
-        : `${definition.displayName} 会话恢复被拒绝，已在新连接上恢复原会话。`);
+        : `${definition.displayName} 会话恢复被拒绝，已在新连接上恢复原会话。`, undefined, { diagnostic: true });
       return setup;
     } catch (retryError) {
       if (classification === "ambiguous") {
@@ -1235,22 +1384,18 @@ function normalizePromptError(
   const mentionsImageInput = /image|vision|multimodal|content block|图片|图像/i.test(original);
   const indicatesRejection = /unsupported|not support|invalid|reject|denied|cannot|can't|不支持|无效|拒绝|无法/i.test(original);
   if (hasImage && mentionsImageInput && indicatesRejection) {
-    return new Error(
+    const normalized = new Error(
       `${displayName} 原始报错：${original}\n建议：当前模型不支持图片输入，请切换支持图片的模型，或移除图片附件后重试。`,
     );
+    // 重新包装时保留原始异常的结构化信息（cause/code）：终态判定还要用。
+    if (error instanceof Error) {
+      (normalized as Error & { cause?: unknown }).cause = error;
+      const code = (error as Error & { code?: unknown }).code;
+      if (typeof code === "string") (normalized as Error & { code?: string }).code = code;
+    }
+    return normalized;
   }
   return error instanceof Error ? error : new Error(original);
-}
-
-function normalizeProviderAnswer(answer: string, displayName: string): Error | null {
-  if (/^selected model is at capacity\.?$/i.test(answer.trim())
-    || /^model capacity has been reached\.?$/i.test(answer.trim())
-    || /^模型容量已满[。.]?$/.test(answer.trim())) {
-    return new Error(
-      `${displayName} 原始报错：${answer.trim()}\n建议：当前模型容量已满，请切换到其他可用模型后重试。`,
-    );
-  }
-  return null;
 }
 
 function handleSessionUpdate(
@@ -1334,7 +1479,8 @@ function handleSessionUpdate(
       if (definition.isDiagnosticMessage?.(update)) {
         const text = update.content.text.trim();
         if (text) {
-          options.onOutput?.(update.content.text);
+          // 诊断消息没有 messageId，且**不是正文**：显式标记，避免被追加进正文组。
+          options.onOutput?.(update.content.text, undefined, { diagnostic: true });
           emitActivity(options, {
             type: "status",
             text,
@@ -1473,8 +1619,17 @@ function acceptAnswerChunk(
   turnState: AcpTurnState,
   options: AcpRunOptions,
   definition: AcpRuntimeDefinition,
+  alreadyNoted = false,
 ): void {
-  options.onOutput?.(update.content.text);
+  // 生产调用必须带消息边界：同一 messageId 的多个分块才能被归并成一条消息。
+  // 同时带上"这是过程说明还是正式正文"的结构化信息：下游的片段集合与
+  // 相邻拼接都必须只针对正式正文，否则过程说明会被拼进正文片段。
+  // 若该延迟分块此前已由 flushProducedAnswer 记进已产生正文快照，带 alreadyNoted
+  // 避免重复拼入同一消息组破坏原文边界（B30.12/B35.3/B35.4）。
+  options.onOutput?.(update.content.text, getAgentMessageId(update), {
+    ...(disposition === "progress" ? { progress: true } : {}),
+    ...(alreadyNoted ? { alreadyNoted: true } : {}),
+  });
   if (disposition === "progress") {
     recordSegment(state, { group: "", kind: "progress", text: update.content.text });
     emitProcessText(options, update.content.text, "progress", "");
@@ -1497,12 +1652,21 @@ function flushDeferredAnswerChunks(
   turnState: AcpTurnState,
   options: AcpRunOptions,
   definition: AcpRuntimeDefinition,
+  notedDeferredChunks?: ReadonlySet<DeferredAnswerChunk>,
 ): void {
   if (!turnState.awaitingResponseBoundary || state.deferredChunks.length === 0) return;
   turnState.awaitingResponseBoundary = false;
   const chunks = state.deferredChunks.splice(0);
   for (const chunk of chunks) {
-    acceptAnswerChunk(state, chunk.update, chunk.disposition, turnState, options, definition);
+    acceptAnswerChunk(
+      state,
+      chunk.update,
+      chunk.disposition,
+      turnState,
+      options,
+      definition,
+      notedDeferredChunks?.has(chunk) ?? false,
+    );
   }
 }
 
@@ -1562,6 +1726,169 @@ function getAgentMessageId(update: SessionNotification["update"]): string | unde
   return typeof nestedMessageId === "string" && nestedMessageId ? nestedMessageId : undefined;
 }
 
+/** 本回合收到的全部答案文本（按到达顺序）。没有最终正文时用于识别错误信封。 */
+function collectAnswerText(state: AnswerState): string {
+  const parts: string[] = [...state.unscopedFinalParts];
+  for (const group of state.order) {
+    const message = state.messages.get(group);
+    if (!message) continue;
+    parts.push(...message.finalParts, ...message.candidateParts);
+  }
+  return parts.join("");
+}
+
+/**
+ * 把异常里的可用信号转成一段文本，供终态判定解析。
+ * 结构化错误可能藏在 message、cause、或错误对象的自有字段里。
+ */
+function errorToTerminalText(error: unknown, options?: { structuredOnly?: boolean }): string {
+  if (error instanceof Error) {
+    const extra = error as Error & { code?: unknown; data?: unknown; cause?: unknown };
+    // structuredOnly 只丢「散文」，不丢结构化信息：错误 message 与 cause 里
+    // 往往就带着 policy_filtered / cyber_policy 这类码或 JSON 错误体。
+    const messageText = error.message ?? "";
+    // cause 可能不止一层（Error.cause 可以链式嵌套），逐层展开收集。
+    const causeText = collectCauseText(extra.cause);
+    const parts = [
+      structuredOnlyOrRaw(messageText, options?.structuredOnly),
+      typeof extra.code === "string" ? `"code":"${extra.code}"` : "",
+      extra.data === undefined ? "" : safeStringify(extra.data),
+      structuredOnlyOrRaw(causeText, options?.structuredOnly),
+    ];
+    return parts.filter(Boolean).join("\n");
+  }
+  if (typeof error === "string") return error;
+  return safeStringify(error);
+}
+
+/**
+ * 从异常对象（含多层 cause）提取结构化终态：
+ * 逐层找 code / data.error / terminalFailure，找到即分类。
+ */
+function terminalFailureFromError(error: unknown, depth = 0): RunTerminalFailure | null {
+  if (depth > 4 || typeof error !== "object" || error === null) return null;
+  const bag = error as {
+    message?: unknown;
+    code?: unknown;
+    data?: { error?: { code?: unknown; type?: unknown; message?: unknown } };
+    cause?: unknown;
+    terminalFailure?: RunTerminalFailure;
+  };
+  if (bag.terminalFailure && typeof bag.terminalFailure.reason === "string") return bag.terminalFailure;
+  const nested = bag.data?.error;
+  const nestedCode = typeof nested?.code === "string" ? nested.code.trim() : "";
+  const ownCode = typeof bag.code === "string" ? bag.code.trim() : "";
+  const code = nestedCode || (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(ownCode) ? ownCode : "");
+  // 没有结构化码时，先看本层 message/cause 文本里有没有策略错误码
+  // （真实形态：cause 是 "failed with cyber_policy"）。
+  if (!code) {
+    const evidence = matchInterceptionNotice(`${typeof bag.message === "string" ? bag.message : ""}\n${collectCauseText(bag.cause)}`);
+    if (evidence) return { reason: evidence.reason ?? "intercepted", ...(evidence.message ? { message: evidence.message } : {}) };
+  }
+  if (code) {
+    const type = typeof nested?.type === "string" ? nested.type.trim() : "";
+    const message = typeof nested?.message === "string" ? nested.message.trim()
+      : (typeof bag.message === "string" ? bag.message : "");
+    // 只回「原因 + 类型」，类别留给 classifyTerminalFailure 统一计算
+    // （这里返回的是 RunTerminalFailure，不能混入 RunOutcomeDetail 字段）。
+    return {
+      reason: code,
+      ...(message ? { message } : {}),
+      ...(type ? { type } : {}),
+    };
+  }
+  return terminalFailureFromError(bag.cause, depth + 1);
+}
+
+/** 逐层展开 Error.cause 链，拼成一段用于终态判定的文本。 */
+function collectCauseText(cause: unknown, depth = 0): string {
+  if (cause === undefined || cause === null || depth > 4) return "";
+  if (cause instanceof Error) {
+    const bag = cause as Error & { code?: unknown; data?: unknown; cause?: unknown };
+    // 每一层的错误码都要收：多层 cause 时真正的原因是 `cause.code`，
+    // 只拼 message 会把 cyber_policy 丢掉、退化成普通 model_error。
+    return [
+      cause.message,
+      typeof bag.code === "string" ? `"code":"${bag.code}"` : "",
+      bag.data === undefined ? "" : safeStringify(bag.data),
+      collectCauseText(bag.cause, depth + 1),
+    ].filter(Boolean).join("\n");
+  }
+  return safeStringify(cause);
+}
+
+/**
+ * structuredOnly 下保留「像结构化错误」的文本（JSON 体、带错误码的片段），
+ * 丢掉纯散文；非 structuredOnly 时原样返回。
+ */
+function structuredOnlyOrRaw(text: string, structuredOnly: boolean | undefined): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  if (!structuredOnly) return trimmed;
+  if (trimmed.startsWith("{") || /"(?:code|error_code|codex_error_info|type)"\s*:/.test(trimmed)) return trimmed;
+  // 文本里点名了错误码/授权策略等结构化信号，即使读起来像散文也保留。
+  // （真实形态：cause 是 "failed with cyber_policy"。）
+  if (/(?:^|[\s:,])(?:cyber_policy|content_policy\w*|policy_filtered|safety\w*|model_not\w+)/
+    .test(trimmed)) return trimmed;
+  if (/"(?:code|error_code|codex_error_info|type)"\s*:/.test(trimmed)) return trimmed;
+  return "";
+}
+
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * 事件流里的拦截说明是否「自成一件事」：去掉引用符号/空白后整段就是它，
+ * 而不是夹在正常叙述里的一句话。
+ */
+/** 解码 JSON Unicode 转义，供结构判定使用。 */
+function decodeJsonUnicode(text: string): string {
+  if (text.indexOf("\\u") < 0) return text;
+  return text.replace(/\\u([0-9a-fA-F]{4})/g, (whole, hex: string) => {
+    const code = Number.parseInt(hex, 16);
+    return Number.isFinite(code) ? String.fromCharCode(code) : whole;
+  });
+}
+
+export function isStandalonePolicyNotice(events: string): boolean {
+  // 先解码 JSON Unicode 转义：`\u0022type\u0022` 就是 `"type"`，
+  // 不解码会把 message 里的错误示例当成真实字段。
+  const decoded = decodeJsonUnicode(events);
+  const text = decoded.replace(/\u0000.+$/s, "").trim();
+  if (!text) return false;
+  // 整段是一个结构化事件（JSON 对象）时，它是**运行输出**而不是"策略告知原文"：
+  // 里面的 cyber_policy 只是某个子字段，不能据此判本轮被拦截。
+  // 结构化的运行输出（可能带日志前缀）不是"策略告知原文"：
+  // 只要里面出现了事件对象（payload/type 结构），就按运行输出处理。
+  if (/^[[{]/.test(text)) {
+    try {
+      JSON.parse(text);
+      return false;
+    } catch {
+      // 不是完整 JSON：继续看是否为事件片段。
+    }
+  }
+  const jsonStart = text.search(/[[{]/);
+  if (jsonStart >= 0) {
+    const candidate = text.slice(jsonStart);
+    if (/"payload"\s*:|"type"\s*:\s*"(?:progress|error|task_error|failure|event_msg)"/i.test(candidate)) {
+      return false;
+    }
+  }
+  const notice = matchInterceptionNotice(text);
+  if (!notice) return false;
+  const candidate = (notice.message ?? "").trim();
+  if (!candidate) return false;
+  const lastLine = text.split("\n").map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
+  const stripQuotes = (value: string) => value.replace(/^>\s?/gm, "").trim();
+  return stripQuotes(lastLine).length > 0 && candidate === stripQuotes(text);
+}
+
 function selectFinalAnswer(state: AnswerState): { text: string; group: string } {
   for (let index = state.order.length - 1; index >= 0; index -= 1) {
     const group = state.order[index]!;
@@ -1615,16 +1942,79 @@ function emitActivity(options: AcpRunOptions, activity: AgentActivityEvent): voi
   options.onActivity?.(activity);
 }
 
+/**
+ * 序列化 → 清洗 → 截断，并把「是否被截断过」**结构化**带出来。
+ *
+ * 截断信息只在产生处（这里）是确定的：一旦只把截断后的字符串交给下游，
+ * "正文被切了一半"与"原文恰好以正文前缀+省略号结尾"就是同一种字节形态，
+ * 下游无论怎么反推都会误判。所以这里显式返回 truncated。
+ */
+
+function formatValueDetailed(
+  value: unknown,
+): { text: string; truncated: boolean } {
+  const raw = typeof value === "string" ? value : JSON.stringify(value);
+  if (!raw) return { text: "", truncated: false };
+  if (raw.length <= TRUNCATION_WINDOW) {
+    return { text: raw, truncated: false };
+  }
+  const kept = TRUNCATION_WINDOW - 3;
+  return {
+    text: `${raw.slice(0, kept)}...`,
+    truncated: true,
+  };
+}
+
 function formatValue(value: unknown): string {
-  const text = typeof value === "string" ? value : JSON.stringify(value);
-  if (!text) return "";
-  return text.length > 500 ? `${text.slice(0, 497)}...` : text;
+  return formatValueDetailed(value).text;
 }
 
 export function decideAcpPermission(
   request: RequestPermissionRequest,
 ): RequestPermissionResponse {
   return selectAcpPermission(request, "allow");
+}
+
+/** 把多条正文片段展开为去重、按长度降序排列的真实片段集合（整段 + 各非空行）。 */
+function expandProducedFragments(fragments: readonly string[]): string[] {
+  const expanded = new Set<string>();
+  for (const fragment of fragments) {
+    if (!fragment) continue;
+    for (const part of splitProducedText(fragment)) {
+      expanded.add(part);
+    }
+  }
+  return [...expanded].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * 按给定正文片段集合，把 rawInput 生成为审批 input 字段：
+ * 在字段真实值层清洗 → 序列化 → 截断，并返回来源事实。
+ * 首版与"判定后重发"共用同一实现，避免两套坐标系（B37.4/B37.5）。
+ */
+export function buildPermissionInput(
+  rawInput: unknown,
+  fragments: readonly string[],
+): {
+  input: string;
+  truncated: boolean;
+  redacted: boolean;
+  ranges: Array<[number, number]>;
+  redactedCount: number;
+} {
+  const patterns = expandProducedFragments(fragments);
+  const swept = redactStructuredValue(rawInput, patterns, REJECTED_PLACEHOLDER, {
+    minWholeLength: WHOLE_BODY_MIN_LENGTH,
+  });
+  const detailed = formatValueDetailed(swept.value);
+  const ranges = swept.didRedact ? locatePlaceholders(detailed.text) : [];
+  return {
+    input: detailed.text,
+    truncated: detailed.truncated,
+    redacted: swept.didRedact,
+    ranges,
+    redactedCount: swept.redactedCount,
+  };
 }
 
 export async function resolveAcpPermission(
@@ -1636,11 +2026,38 @@ export async function resolveAcpPermission(
   const kind = resolvePermissionKind(request, toolName);
   if (options.approvalMode !== "full-access") {
     if (!options.requestPermission) return selectAcpPermission(request, "reject");
+    // 审批请求发生前先把已到达的正文分块落地：否则 producedAnswerText
+    // 快照还是空的，input 里的正文副本无从清洗。
+    options.flushProducedAnswer?.();
+    // 审批 input：在字段真实值层清洗 → 序列化 → 截断，并把来源事实结构化带出去。
+    const inputFields = request.toolCall.rawInput === undefined
+      ? {}
+      : (() => {
+        const fragments = options.producedAnswerFragments?.()
+          ?? [options.producedAnswerText?.() ?? ""];
+        const built = buildPermissionInput(request.toolCall.rawInput, fragments);
+        return {
+          input: built.input,
+          // 截断标记挂到**具体字段**（这里是 input），不挂请求级别：
+          // 同一请求里的 title 等字段可能是完整原文，不能被连带处理。
+          ...(built.truncated ? { inputTruncatedFields: ["input"] } : {}),
+          // 该字段里**确实发生过正文替换**才允许下游做截断副本识别。
+          ...(built.redacted ? { inputRedactedFields: ["input"] } : {}),
+          // 首版**实际替换的次数**：`> 0` 才说明首版确实清洗过正文，
+          // 字段里自带的占位符文字不计入（B38.1/B38.2）。
+          ...(built.redactedCount > 0 ? { inputRedactedCount: built.redactedCount } : {}),
+        };
+      })();
+    // 原始 rawInput 走**内部通道**交给会话侧（不进任何对外事件）：
+    // 判定后重发时快照已更新，需要按当时的正文直接从原件重建。
+    if (request.toolCall.rawInput !== undefined) {
+      options.notePermissionRawInput?.(request.toolCall.toolCallId, request.toolCall.rawInput);
+    }
     const decision = await options.requestPermission({
       id: request.toolCall.toolCallId,
       title: request.toolCall.title || toolName || toolKindLabel(kind),
       ...(kind ? { kind } : {}),
-      ...(request.toolCall.rawInput === undefined ? {} : { input: formatValue(request.toolCall.rawInput) }),
+      ...inputFields,
       ...(request.toolCall.locations?.length
         ? { locations: request.toolCall.locations.map((location) => location.path) }
         : {}),
@@ -1660,6 +2077,52 @@ export async function resolveAcpElicitation(
   }
 
   return options.requestElicitation(toAgentElicitationRequest(request));
+}
+
+/** 扫描文本，返回每个占位符在其中的位置区间。 */
+function locatePlaceholders(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let index = text.indexOf(REJECTED_PLACEHOLDER);
+  while (index >= 0) {
+    ranges.push([index, index + REJECTED_PLACEHOLDER.length]);
+    index = text.indexOf(REJECTED_PLACEHOLDER, index + REJECTED_PLACEHOLDER.length);
+  }
+  return ranges;
+}
+
+/**
+ * 交互请求的**源头脱敏**：在生成 Agent 侧请求之前，按字段真实值把与本轮
+ * 已产生正文精确相同的片段替换成占位（同时兼容嵌套 JSON 字符串形态）。
+ */
+export function redactElicitationAgainstProducedText(
+  request: AgentElicitationRequest,
+  producedText: string,
+  /** 可选：收集每处替换在**清洗后文本**中的位置区间。 */
+  rangeSink?: Array<[number, number]>,
+): AgentElicitationRequest {
+  const bodies = splitProducedText(producedText);
+  if (bodies.length === 0) return request;
+  const swept = redactStructuredValue(request, bodies, REJECTED_PLACEHOLDER, {
+    protocolKeys: PROTOCOL_FIELD_KEYS,
+    minWholeLength: WHOLE_BODY_MIN_LENGTH,
+  });
+  const redacted = swept.value as AgentElicitationRequest;
+  if (rangeSink && typeof redacted.message === "string") {
+    rangeSink.push(...locatePlaceholders(redacted.message));
+  }
+  return redacted;
+}
+
+/** 把本轮已产生的正文切成「可精确比对的片段」：整段与各非空行。 */
+function splitProducedText(producedText: string): string[] {
+  const trimmed = producedText.trim();
+  if (!trimmed) return [];
+  const parts = new Set<string>([trimmed]);
+  for (const line of trimmed.split("\n")) {
+    const value = line.trim();
+    if (value.length > 0) parts.add(value);
+  }
+  return [...parts].filter((part) => part.length > 0).sort((a, b) => b.length - a.length);
 }
 
 function toAgentElicitationRequest(request: CreateElicitationRequest): AgentElicitationRequest {
@@ -1788,13 +2251,20 @@ export function spawnAcpConnection(
     options,
     onSessionUpdate,
   };
+  /**
+   * 本轮**已产生正文**的快照（真实时序依据）：交互请求发出时，正文只可能
+   * 产生到这里；源头脱敏按这份快照做精确片段替换。
+   */
+  const producedTextSoFar = (): string => options.producedAnswerText?.() ?? "";
   const stderrForwarder = new AcpStderrForwarder();
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk: string) => {
     const readable = extractReadableText(chunk);
     if (!readable) return;
     for (const output of stderrForwarder.forward(readable)) {
-      context?.options.onOutput?.(output);
+      // stderr 是**诊断**输出，不是交付正文：必须带诊断标记，
+      // 否则它会被归并进正文组，与正文拼成一条消息。
+      context?.options.onOutput?.(output, undefined, { diagnostic: true });
     }
   });
 
@@ -1803,7 +2273,21 @@ export function spawnAcpConnection(
       context ? resolveAcpPermission(params, context.options, definition) : selectAcpPermission(params, "reject")
     ))
     .onRequest(methods.client.elicitation.create, ({ params }) => (
-      context ? resolveAcpElicitation(params, context.options) : Promise.resolve({ action: "cancel" })
+      context
+        // 源头脱敏：与本轮**已产生正文**精确相同的片段在这里就替换掉，
+        // 不等到出口再猜（交互请求在运行中途发出，副本只会来自已产生的正文）。
+        ? resolveAcpElicitation(
+          params,
+          {
+            ...context.options,
+            requestElicitation: context.options.requestElicitation
+              ? (request) => context!.options.requestElicitation!(
+                redactElicitationAgainstProducedText(request, producedTextSoFar()),
+              )
+              : undefined,
+          },
+        )
+        : Promise.resolve({ action: "cancel" })
     ))
     .onNotification(methods.client.elicitation.complete, ({ params }) => {
       context?.options.onActivity?.({

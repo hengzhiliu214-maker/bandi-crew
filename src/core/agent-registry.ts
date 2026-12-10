@@ -68,6 +68,18 @@ export class AgentRegistry {
     return this.profilesById.map((profile) => profile.id);
   }
 
+  /**
+   * 该席位是否具备接收任务的运行通道：已注册且会话未停止。
+   *
+   * 用途：@ 派活时逐席位判定「送不送得进去」。原先调度的异常会被整条吞掉，
+   * 席位漏触发没有痕迹；现在在校准阶段先判定，送不进去就明确记为
+   * not_delivered，并在回执里给出原因。
+   */
+  canAcceptRun(agentId: AgentId): boolean {
+    const session = this.sessions.get(agentId);
+    return session !== undefined && session.getStatus() !== "stopped";
+  }
+
   hasRunningAgent(): boolean {
     return [...this.sessions.values()].some((session) => session.getStatus() === "running");
   }

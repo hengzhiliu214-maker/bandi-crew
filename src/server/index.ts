@@ -56,7 +56,7 @@ import { initialAgentConfigsForWorkspacePreset } from "../core/workspace-agent-p
 import { getWorkspacePresets } from "../core/workspace-presets.ts";
 import { migrateChannelLayer } from "../core/migrate-channel-layer.ts";
 import { cleanupHistory } from "../core/history-retention.ts";
-import type { AgentCommandsSnapshot, AgentConfigWithModelState, AgentModelProbeResponse, AgentModelProbeState, AgentModelStateSnapshot, ApprovalMode, Conversation, ConversationGraph, ConversationGraphCheckpoints, ConversationGraphProblems, ConversationGraphSessions, ConversationInfo, ElicitationResponse, InteractionMode, MessagePage, PermissionDecision, RunningSummary, SupervisorConfig, WorkspaceInfo, AgentId, ChatMessage } from "../shared/types.ts";
+import type { AgentCommandsSnapshot, AgentConfigWithModelState, AgentModelProbeResponse, AgentModelProbeState, AgentModelStateSnapshot, ApprovalMode, Conversation, ConversationGraph, ConversationGraphCheckpoints, ConversationGraphProblems, ConversationGraphSessions, ConversationInfo, ElicitationResponse, InteractionMode, MessagePage, PermissionDecision, RunningSummary, SupervisorConfig, SupervisionAvailability, WorkspaceInfo, AgentId, ChatMessage } from "../shared/types.ts";
 import { isAgentRuntimeKind, isInteractionMode } from "../shared/types.ts";
 import { ATTACHMENT_LIMITS } from "../shared/types.ts";
 import { AttachmentStore } from "../core/attachment-store.ts";
@@ -1137,6 +1137,9 @@ const server = http.createServer(async (req, res) => {
         pendingElicitations: ctx?.pendingElicitations() ?? [],
         // 斜杠命令快照（issue #160）：只含已通告（runtime 通告或探测写回）的
         // 员工；未通告的员工缺 key，前端据此在菜单打开时主动探测一次。
+        // 会话级监督可用性：监督启动不了（未配置/未注册/已停止/额度用尽）
+        // 必须能被查到并显示，不能静默。null 表示本会话从未尝试监督。
+        supervision: ctx ? resolveSupervisionAvailability(conversation, ctx.channelWatch.supervisionAvailability()) : null,
         agentCommands: ctx
           ? Object.fromEntries(
               Object.entries(ctx.availableCommands()).map(([agentId, commands]) => [
@@ -2628,6 +2631,30 @@ async function handlePostMessage(req: http.IncomingMessage, res: http.ServerResp
 
     sendJson(res, 200, { ok: true, messageId: userMessage.id, workspaceId, conversationId: conversation!.id });
   });
+}
+
+/**
+ * 会话级监督可用性（P1-5 收尾）：除了 ChannelWatch 记录的运行时状态，还要覆盖
+ * 「配置了监督但从来没有触发点」这种从未运行的静默情形——那是「配置了却
+ * 一次都没跑」，同样必须显式可见。
+ */
+function resolveSupervisionAvailability(
+  conversation: Conversation | null,
+  observed: SupervisionAvailability | null,
+): SupervisionAvailability | null {
+  if (observed) return observed;
+  const configured = conversation?.supervisorConfig ?? (conversation?.supervisionRuntime
+    ? { runtime: conversation.supervisionRuntime }
+    : undefined);
+  if (!configured) return null;
+  return {
+    available: false,
+    state: "unconfigured",
+    message: "本会话已配置监督，但尚未发生任何可触发监督的变动；监督还没有运行过。",
+    agentId: INTERNAL_SUPERVISOR_ID,
+    updatedAt: new Date().toISOString(),
+    skippedCount: 0,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

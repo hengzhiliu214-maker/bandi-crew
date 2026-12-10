@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { MessageRouter } from "../src/core/message-router.ts";
-import type { AgentId, AgentProfile, ChatMessage, InteractionMode, MessageAttachment, MessageRouteState } from "../src/shared/types.ts";
+import type { AgentId, AgentProfile, ChatMessage, InteractionMode, MessageAttachment, MessageRouteState, SeatDeliveryReceipt } from "../src/shared/types.ts";
 
 const agents: readonly AgentProfile[] = [
   { id: "agent1", name: "甄架构", runtime: "codex", cwd: "/tmp", systemPrompt: "design" },
@@ -19,6 +19,7 @@ function createRouter(options: Partial<{ maxRouteDepth: number; mode: Interactio
   const systemMessages: string[] = [];
   const agentRuns: Array<{ agentId: AgentId; prompt: string }> = [];
   const routeStates: MessageRouteState[] = [];
+  const seatReceipts: SeatDeliveryReceipt[][] = [];
   const state: { mode: InteractionMode; lastDirectAgentId?: AgentId } = {
     mode: options.mode ?? "collaborative",
     lastDirectAgentId: options.lastDirectAgentId,
@@ -30,10 +31,11 @@ function createRouter(options: Partial<{ maxRouteDepth: number; mode: Interactio
     getLastDirectAgentId: () => state.lastDirectAgentId,
     setLastDirectAgentId: (agentId) => { state.lastDirectAgentId = agentId; },
     createSystemMessage(content) { systemMessages.push(content); return message("system", content); },
-    startAgentRun(agentId, prompt) { agentRuns.push({ agentId, prompt }); },
+    startAgentRun(agentId, prompt) { agentRuns.push({ agentId, prompt }); return `run-${agentId}-${agentRuns.length}`; },
     markMessageRouted(_id, routeState) { routeStates.push(routeState); },
+    recordSeatReceipts(_id, receipts) { seatReceipts.push(receipts); },
   });
-  return { router, systemMessages, agentRuns, routeStates, state };
+  return { router, systemMessages, agentRuns, routeStates, seatReceipts, state };
 }
 
 test("routes user assignments by display name and preserves the full prompt", () => {
@@ -51,11 +53,17 @@ test("routes multiple custom names in one message", () => {
 });
 
 test("internal ids are no longer assignment markers", () => {
-  const { router, agentRuns, systemMessages, routeStates } = createRouter();
+  const { router, agentRuns, systemMessages, routeStates, seatReceipts } = createRouter();
   router.process(message("user", "@agent1: use the internal id"));
   assert.equal(agentRuns.length, 0);
   assert.equal(systemMessages.length, 1);
-  assert.deepEqual(routeStates, ["ignored"]);
+  // 变化点（逐席位回执）：旧行为把「@ 了一个不存在的名字」记成 ignored，
+  // 与「压根没 @ 人」无法区分。现在整体仍算没派出去（blocked），但必须留下
+  // 该席位 unresolved 的回执，让用户看到这个名字没解析到人。
+  assert.deepEqual(routeStates, ["blocked"]);
+  assert.deepEqual(seatReceipts.at(-1), [
+    { name: "agent1", state: "unresolved", reason: "没有叫「agent1」的数字员工。" },
+  ]);
 });
 
 test("plain mentions do not route", () => {
@@ -80,10 +88,13 @@ test("@all no longer expands to every employee in any mode", () => {
   supervised.router.process(message("user", "@all: help"));
   assert.equal(supervised.agentRuns.length, 0, "@all must not route in supervised");
 
-  // 普通对话下 @all 是未知名称：与无 @ 消息一致，继续路由给上一位直接对话员工（仅一人）。
+  // 普通对话下 @all 是未知名称。变化点（本条修复）：显式写了不存在的名字时
+  // 不能再回退给「上一位员工」——那会把任务派给一个没被点到的人，且回执会
+  // 同时显示「未送达」和「已送达」。现在统一 blocked，并留 unresolved 回执。
   const direct = createRouter({ mode: "direct", lastDirectAgentId: "agent1" });
   direct.router.process(message("user", "@all: help"));
-  assert.deepEqual(direct.agentRuns.map((run) => run.agentId), ["agent1"]);
+  assert.deepEqual(direct.agentRuns, [], "an explicit unknown name must not fall back to the last direct employee");
+  assert.deepEqual(direct.routeStates, ["blocked"]);
 });
 
 test("empty assignment is blocked without attachments", () => {
