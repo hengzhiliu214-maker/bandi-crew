@@ -68,10 +68,13 @@ export async function collectEvidence(repoPath: string): Promise<EvidenceBundle>
   // 1) git 事实（只读命令）
   const head = await git(root, ["rev-parse", "HEAD"], gaps, "HEAD_UNAVAILABLE");
   const branch = await git(root, ["rev-parse", "--abbrev-ref", "HEAD"], gaps, "BRANCH_UNAVAILABLE");
-  const statusRaw = await git(root, ["status", "--porcelain"], gaps, "STATUS_UNAVAILABLE");
+  // `-z`：NUL 分隔、**路径不做引号/八进制转义**，中文等非 ASCII 文件名原样返回。
+  // 用默认 porcelain 会得到 `"\346\212\245..."` 这类转义串，按显示串去查找
+  // 必然找不到文件，从而把"已修改"误记成"删除"（P1-2）。
+  const statusRaw = await gitRaw(root, ["status", "--porcelain", "-z"], gaps, "STATUS_UNAVAILABLE");
   const diffStat = await git(root, ["diff", "--stat"], gaps, "DIFFSTAT_UNAVAILABLE");
 
-  let statusPorcelain = statusRaw === null ? [] : statusRaw.split("\n").filter((line) => line.trim().length > 0);
+  let statusPorcelain = statusRaw === null ? [] : splitPorcelainZ(statusRaw);
   let statusTruncated = false;
   if (statusPorcelain.length > MAX_HASH_FILES) {
     statusPorcelain = statusPorcelain.slice(0, MAX_HASH_FILES);
@@ -89,8 +92,15 @@ export async function collectEvidence(repoPath: string): Promise<EvidenceBundle>
     }
     const { path, change } = parsed;
     const absolute = resolve(root, path);
-    if (change === "deleted" || !existsSync(absolute)) {
-      changedFiles.push({ path, change: change === "added" ? "added" : "deleted", sha256: null, bytes: null });
+    const present = existsSync(absolute);
+    if (change === "deleted") {
+      changedFiles.push({ path, change: "deleted", sha256: null, bytes: null });
+      continue;
+    }
+    if (!present) {
+      // 状态说存在、实际读不到：不臆断成删除，明确记缺口（P1-2）。
+      gaps.push({ code: "PATH_UNRESOLVED", detail: path });
+      changedFiles.push({ path, change, sha256: null, bytes: null });
       continue;
     }
     const digest = hashFile(absolute, path, gaps);
@@ -140,18 +150,60 @@ function hashFile(absolute: string, relative: string, gaps: Array<{ code: string
   }
 }
 
+/**
+ * 切分 `git status --porcelain -z` 的输出。
+ *
+ * 每条以 NUL 结尾；重命名/复制形态后**紧跟一条 NUL 分隔的旧路径**，
+ * 需要一起消费掉，否则会把旧路径当成独立条目。
+ */
+function splitPorcelainZ(raw: string): string[] {
+  const entries: string[] = [];
+  const parts = raw.split("\u0000");
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    if (part.length === 0) continue;
+    entries.push(part);
+    const code = part.slice(0, 2);
+    // R（重命名）与 C（复制）后跟旧路径，跳过它。
+    if (code.includes("R") || code.includes("C")) index += 1;
+  }
+  return entries;
+}
+
 /** 解析 `git status --porcelain` 的一行。 */
 function parsePorcelainLine(line: string, _root: string): { path: string; change: ChangedFile["change"] } | null {
+  // `-z` 形态：`XY<space>path`，路径不含引号与转义。
   if (line.length < 4) return null;
   const code = line.slice(0, 2);
-  // 重命名形态 `R  old -> new`：取新路径。
   let path = line.slice(3);
+  // 兼容非 -z 形态的 `old -> new`。
   const arrow = path.indexOf(" -> ");
   if (arrow >= 0) path = path.slice(arrow + 4);
   if (!path) return null;
   if (code.includes("D")) return { path, change: "deleted" };
   if (code.includes("A") || code === "??") return { path, change: "added" };
   return { path, change: "modified" };
+}
+
+/** 与 `git` 相同但**不经 trim/换行处理**，用于 -z 输出。 */
+async function gitRaw(
+  cwd: string,
+  args: string[],
+  gaps: Array<{ code: string; detail: string }>,
+  failureCode: string,
+): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-c", "core.pager=cat", ...args], {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+      encoding: "utf8",
+    });
+    return stdout;
+  } catch (error) {
+    gaps.push({ code: failureCode, detail: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+    return null;
+  }
 }
 
 async function git(

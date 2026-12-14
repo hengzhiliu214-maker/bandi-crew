@@ -64,6 +64,8 @@ export function dispatchRegistryPath(baseDir: string): string {
  */
 export class DispatchRegistry {
   private readonly entries = new Map<string, DispatchReceipt>();
+  /** 在途占位：同键同摘要的并发请求共享这一份结果。 */
+  private readonly inflight = new Map<string, { digest: string; settled: Promise<DispatchReceipt> }>();
 
   constructor(private readonly filePath: string | null = null) {
     if (filePath) this.restore();
@@ -75,6 +77,47 @@ export class DispatchRegistry {
 
   get(workspaceId: string, idempotencyKey: string): DispatchReceipt | undefined {
     return this.entries.get(this.key(workspaceId, idempotencyKey));
+  }
+
+  /**
+   * 原子占位：同键同摘要的并发请求共享同一个在途结果。
+   *
+   * 三种返回：
+   *   - `done`：已有最终回执，直接返回；
+   *   - `pending`：同摘要在途，等 `settled`；
+   *   - `owner`：本次成为持有者，后续必须调用 `settle`；
+   *   - `conflict`：同键不同摘要。
+   */
+  begin(workspaceId: string, idempotencyKey: string, digest: string):
+    | { kind: "done"; receipt: DispatchReceipt }
+    | { kind: "pending"; settled: Promise<DispatchReceipt> }
+    | { kind: "conflict"; operationId: string }
+    | { kind: "owner"; settle: (receipt: DispatchReceipt) => void } {
+    const key = this.key(workspaceId, idempotencyKey);
+    const existing = this.entries.get(key);
+    if (existing) {
+      return existing.requestDigest === digest
+        ? { kind: "done", receipt: existing }
+        : { kind: "conflict", operationId: existing.operationId };
+    }
+    const inflight = this.inflight.get(key);
+    if (inflight) {
+      return inflight.digest === digest
+        ? { kind: "pending", settled: inflight.settled }
+        : { kind: "conflict", operationId: `op-${simpleHash(`${workspaceId}|${idempotencyKey}|${inflight.digest}`)}` };
+    }
+    let resolve!: (receipt: DispatchReceipt) => void;
+    const settled = new Promise<DispatchReceipt>((done) => { resolve = done; });
+    this.inflight.set(key, { digest, settled });
+    return {
+      kind: "owner",
+      settle: (receipt) => {
+        this.inflight.delete(key);
+        this.entries.set(key, receipt);
+        this.persist();
+        resolve(receipt);
+      },
+    };
   }
 
   put(receipt: DispatchReceipt, idempotencyKey: string): void {
@@ -214,14 +257,23 @@ export async function performDispatch(
   const request = validated.request;
   const now = deps.now ?? (() => new Date());
 
-  // 1) 幂等：同键同摘要 → 返回原回执，不重复派。
+  // 1) **在第一个 await 之前**完成幂等占位。
+  //
+  // 只在"完成后登记"会让重叠请求各自穿过：两个请求同时到达时都查不到登记，
+  // 于是各做一次预检、各派一次活（P0-1）。必须先原子占位，后来者共享同一
+  // 在途结果；占位落定后再换成最终回执。
   const digest = requestDigestOf(request);
-  const existing = deps.registry.get(request.workspaceId, request.idempotencyKey);
-  if (existing) {
-    if (existing.requestDigest !== digest) {
-      return { kind: "conflict", reason: "相同 idempotencyKey 但请求内容不同", existingOperationId: existing.operationId };
-    }
-    return { kind: "ok", receipt: existing };
+  const slot = deps.registry.begin(request.workspaceId, request.idempotencyKey, digest);
+  if (slot.kind === "conflict") {
+    return { kind: "conflict", reason: "相同 idempotencyKey 但请求内容不同", existingOperationId: slot.operationId };
+  }
+  if (slot.kind === "pending") {
+    // 同摘要已经在途：等它的最终回执，不再预检、不再派活。
+    const receipt = await slot.settled;
+    return { kind: "ok", receipt };
+  }
+  if (slot.kind === "done") {
+    return { kind: "ok", receipt: slot.receipt };
   }
 
   const operationId = `op-${simpleHash(`${request.workspaceId}|${request.idempotencyKey}|${digest}`)}`;
@@ -235,18 +287,25 @@ export async function performDispatch(
     createdAt: now().toISOString(),
   };
 
-  // 2) 预检：任一不过 → blocked，不创建 run。
-  const preflightInput = await deps.buildPreflight(request);
-  if ("error" in preflightInput) {
-    const receipt: DispatchReceipt = { ...base, status: "failed", reason: preflightInput.error, runCreated: false };
-    deps.registry.put(receipt, request.idempotencyKey);
+  // 落定：把最终回执写进同一占位，唤醒所有在途等待者。
+  const settle = (receipt: DispatchReceipt): DispatchOutcome => {
+    slot.settle(receipt);
     return { kind: "ok", receipt };
+  };
+
+  // 2) 预检：任一不过 → blocked，不创建 run。
+  let preflightInput: Awaited<ReturnType<typeof deps.buildPreflight>>;
+  try {
+    preflightInput = await deps.buildPreflight(request);
+  } catch (error) {
+    return settle({ ...base, status: "failed", reason: error instanceof Error ? error.message : String(error), runCreated: false });
+  }
+  if ("error" in preflightInput) {
+    return settle({ ...base, status: "failed", reason: preflightInput.error, runCreated: false });
   }
   const preflight = runPreflight(preflightInput);
   if (!preflight.ok) {
-    const receipt: DispatchReceipt = { ...base, status: "blocked", preflight, runCreated: false };
-    deps.registry.put(receipt, request.idempotencyKey);
-    return { kind: "ok", receipt };
+    return settle({ ...base, status: "blocked", preflight, runCreated: false });
   }
 
   // 3) 派活
@@ -260,8 +319,7 @@ export async function performDispatch(
       runId: result.runId,
       seatReceipt: { name: request.agentId, agentId: request.agentId, state: "dispatched", runId: result.runId },
     };
-    deps.registry.put(receipt, request.idempotencyKey);
-    return { kind: "ok", receipt };
+    return settle(receipt);
   } catch (error) {
     const receipt: DispatchReceipt = {
       ...base,
@@ -270,7 +328,6 @@ export async function performDispatch(
       runCreated: false,
       seatReceipt: { name: request.agentId, agentId: request.agentId, state: "not_delivered", reason: "派活失败" },
     };
-    deps.registry.put(receipt, request.idempotencyKey);
-    return { kind: "ok", receipt };
+    return settle(receipt);
   }
 }

@@ -49,7 +49,14 @@ export type BrainDoor = {
   handle: (req: IncomingMessage, url: URL, res: ServerResponse, sendJson: SendJson) => Promise<boolean>;
   /** 供服务端在事件总线上调用。 */
   observeEvent: (event: unknown) => void;
+  /** 立即采样一次（启动基线）。 */
+  sample: () => void;
+  /** 停止定时采样。 */
+  stop: () => void;
 };
+
+/** 采样间隔：足够快以便及时发现卡住，又不至于刷事件。 */
+const MONITOR_INTERVAL_MS = 5_000;
 
 type SendJson = (res: ServerResponse, status: number, body: unknown) => void;
 
@@ -104,27 +111,30 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       }
     }
 
-    // 2) 现在看板
+    // 2) 现在看板：**只读**。
+    //    卡住/恢复的事件转换由服务端定时采样负责（见 startMonitor）。
+    //    GET 只读快照，所以关掉看板、只轮询 events 也能收到卡住通知（P0-5）。
     if (pathname === "/api/brain/now" && req.method === "GET") {
-      const snapshot = deps.observer.snapshot();
-      // 卡住首次检出写事件（重复采样不重复写），恢复写一次 recovered。
-      for (const row of [...snapshot.running, ...snapshot.recentAbnormal]) {
-        if (row.stuck) stallReporter.noteStuck(row);
-        else stallReporter.noteRecovered(row);
-      }
-      deps.observer.persist();
-      sendJson(res, 200, snapshot);
+      sendJson(res, 200, deps.observer.snapshot());
       return true;
     }
 
     // 3) 事件账本增量读
     if (pathname === "/api/brain/events" && req.method === "GET") {
-      const since = url.searchParams.get("since") ?? undefined;
+      // 游标优先级：sinceSequence（单调序号，推荐）> since（ISO，兼容）。
+      const sinceSequenceRaw = url.searchParams.get("sinceSequence");
+      const sinceRaw = url.searchParams.get("since");
+      const sinceSequence = sinceSequenceRaw !== null && /^\d+$/.test(sinceSequenceRaw.trim())
+        ? Number(sinceSequenceRaw.trim())
+        : undefined;
+      const since = sinceSequence !== undefined ? sinceSequence : (sinceRaw ?? undefined);
       const result = deps.eventLog.read(since);
       sendJson(res, 200, {
         ok: true,
-        since: since ?? null,
+        since: sinceRaw ?? null,
+        sinceSequence: sinceSequence ?? null,
         nextSince: result.nextSince,
+        nextSequence: result.nextSequence,
         events: result.events,
         badLines: result.badLines,
         empty: result.empty,
@@ -164,7 +174,40 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
     return true;
   };
 
-  return { handle, observeEvent: (event) => deps.observer.observe(event as never) };
+  /**
+   * 定时采样：把"卡住/恢复"转换成持久事件。
+   *
+   * 不依赖任何 GET 读取——看板关着、只消费事件流时同样能收到通知。
+   * 一次异常进入只登记一次；恢复或进入终态时关闭该状态并写一次 recovered。
+   */
+  const tick = (): void => {
+    const snapshot = deps.observer.snapshot();
+    const active = new Set(snapshot.running.map((row) => row.runId));
+    for (const row of snapshot.running) {
+      if (row.stuck) stallReporter.noteStuck(row);
+      else stallReporter.noteRecovered(row);
+    }
+    // 已不在运行中的行（完成/失败/取消）：关闭其停滞状态，写一次 recovered。
+    for (const runId of stallReporter.tracked()) {
+      if (active.has(runId)) continue;
+      const ended = deps.observer.findRun(runId);
+      if (ended) stallReporter.noteRecovered(ended);
+      else stallReporter.forget(runId);
+    }
+    deps.observer.persist();
+  };
+
+  const monitor = setInterval(tick, MONITOR_INTERVAL_MS);
+  // 后台定时器不阻止进程退出。
+  if (typeof monitor.unref === "function") monitor.unref();
+
+  return {
+    handle,
+    observeEvent: (event) => deps.observer.observe(event as never),
+    /** 立即采样一次（服务端启动时调用，保证基线）。 */
+    sample: tick,
+    stop: () => clearInterval(monitor),
+  };
 }
 
 /** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 */

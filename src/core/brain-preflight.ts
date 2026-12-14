@@ -91,7 +91,7 @@ export function runPreflight(input: PreflightInput): PreflightResult {
     checks.push({ check: "model", status: "fail", reasonCode: "MODEL_NOT_SELECTED", message: "席位未设定首选模型", observedAt: now });
   } else if (input.model.choices.length === 0) {
     checks.push({ check: "model", status: "unknown", reasonCode: "MODEL_LIST_UNAVAILABLE", message: "当前模型列表不可得，无法确认首选模型", observed: preferred, observedAt: now });
-  } else if (!input.model.choices.includes(preferred)) {
+  } else if (!modelChoiceMatches(preferred, input.model.choices)) {
     checks.push({ check: "model", status: "fail", reasonCode: "MODEL_MISMATCH", message: `首选模型不在当前列表：${preferred}`, expected: preferred, observed: input.model.choices.slice(0, 5).join(","), observedAt: now });
   } else {
     checks.push({ check: "model", status: "pass", observed: preferred, observedAt: now });
@@ -117,6 +117,24 @@ export function runPreflight(input: PreflightInput): PreflightResult {
   const blocking = checks.filter((item) => item.check !== "versions");
   const failed = blocking.filter((item) => item.status !== "pass").map((item) => item.check);
   return { ok: failed.length === 0, checks, versions, failed };
+}
+
+/**
+ * 首选模型是否落在可选列表里。
+ *
+ * runtime 的模型选项常带推理档位后缀（`gpt-6.3-astra[high]`），而配置里存的是
+ * 不带档位的模型 id。两种写法都视为同一模型；不做模糊前缀匹配，避免把
+ * `gpt-6.3` 误配到 `gpt-6.30`。
+ */
+function modelChoiceMatches(preferred: string, choices: readonly string[]): boolean {
+  if (choices.includes(preferred)) return true;
+  const bracket = preferred.indexOf("[");
+  const family = bracket >= 0 ? preferred.slice(0, bracket) : preferred;
+  return choices.some((choice) => {
+    const choiceBracket = choice.indexOf("[");
+    const choiceFamily = choiceBracket >= 0 ? choice.slice(0, choiceBracket) : choice;
+    return choiceFamily === family;
+  });
 }
 
 function checkRequiredFiles(files: readonly string[], workspacePath: string, now: string): PreflightCheck[] {

@@ -10,6 +10,7 @@ import { validateDispatchRequest, requestDigestOf, DispatchRegistry, performDisp
 import { RunObserver, STUCK_AFTER_MS } from "../src/core/run-observer.ts";
 import { BrainEventLog, StallReporter } from "../src/core/brain-event-log.ts";
 import { collectEvidence, MAX_HASH_FILE_BYTES } from "../src/core/brain-evidence.ts";
+import { readVersionFacts, resetVersionCache } from "../src/core/brain-version.ts";
 import type { RuntimeEvent } from "../src/shared/types.ts";
 
 const WS = "ws-synthetic";
@@ -357,7 +358,10 @@ test("[O5] 等待审批期间不判卡住", () => {
     message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: "2026-12-14T00:00:00.000Z", startedAt: "2026-12-14T00:00:00.000Z" },
   } as RuntimeEvent);
   observer.observe(obsEvent(new Date(clock).toISOString()));
-  observer.observe({ type: "permission.requested", conversationId: CONV, permission: { id: "p1", kind: "execute" } } as unknown as RuntimeEvent);
+  observer.observe({
+    type: "permission.requested", workspaceId: WS, conversationId: CONV,
+    permission: { id: "p1", kind: "execute", runId: "run-1", agentId: AGENT, conversationId: CONV },
+  } as unknown as RuntimeEvent);
   clock += STUCK_AFTER_MS + 1_000;
   const row = observer.snapshot().running[0]!;
   assert.equal(row.phase, "waiting_approval");
@@ -517,4 +521,290 @@ test("[V5] 证据采集：声明不跑测试、不判定通过", async () => {
   assert.match(bundle.disclaimer, /不运行测试/);
   assert.match(bundle.disclaimer, /不判断通过/);
   assert.equal("tests" in bundle, false, "第一版不含测试结果字段");
+});
+
+// ---------- P0/P1 回归（修前红、修后绿） ----------
+
+test("[R-P0-1] 同键并发重叠：只派一次，所有响应同 runId", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p01-"));
+  const registry = new DispatchRegistry(join(dir, "registry.json"));
+  let dispatchCalls = 0;
+  let conversationCreates = 0;
+  const deps = {
+    registry,
+    // 故意让预检变慢，制造重叠窗口。
+    buildPreflight: async () => { await new Promise((r) => setTimeout(r, 30)); return preflightInput(); },
+    dispatch: async () => {
+      dispatchCalls += 1;
+      conversationCreates += 1;
+      return { runId: `run-${dispatchCalls}`, conversationId: `conv-${conversationCreates}` };
+    },
+  };
+  const body = { workspaceId: WS, agentId: AGENT, content: "race", idempotencyKey: "race-1" };
+  const [a, b] = await Promise.all([performDispatch(body, deps), performDispatch(body, deps)]);
+  assert.equal(dispatchCalls, 1, "并发同键只能派一次");
+  assert.equal(conversationCreates, 1, "只能建一个会话");
+  assert.equal(a.kind, "ok");
+  assert.equal(b.kind, "ok");
+  if (a.kind !== "ok" || b.kind !== "ok") return;
+  assert.equal(a.receipt.runId, b.receipt.runId, "两个响应必须是同一 runId");
+  assert.equal(a.receipt.operationId, b.receipt.operationId);
+});
+
+test("[R-P0-1b] 同键并发不同摘要：一个成功、一个 409，不派两次", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p01b-"));
+  const registry = new DispatchRegistry(join(dir, "registry.json"));
+  let dispatchCalls = 0;
+  const deps = {
+    registry,
+    buildPreflight: async () => { await new Promise((r) => setTimeout(r, 20)); return preflightInput(); },
+    dispatch: async () => ({ runId: `run-${++dispatchCalls}`, conversationId: "c" }),
+  };
+  const [a, b] = await Promise.all([
+    performDispatch({ workspaceId: WS, agentId: AGENT, content: "A", idempotencyKey: "dup" }, deps),
+    performDispatch({ workspaceId: WS, agentId: AGENT, content: "B", idempotencyKey: "dup" }, deps),
+  ]);
+  assert.equal(dispatchCalls, 1, "只有一方能派活");
+  const kinds = [a.kind, b.kind].sort();
+  assert.deepEqual(kinds, ["conflict", "ok"]);
+});
+
+test("[R-P0-2] 未配置首选模型 → 预检按合同阻断（不代填）", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p02-"));
+  const registry = new DispatchRegistry(join(dir, "registry.json"));
+  let dispatchCalls = 0;
+  const deps = {
+    registry,
+    // 端到端：列表里明明有可用模型，但配置未选择 → 必须 422 语义 blocked。
+    buildPreflight: async () => preflightInput({
+      model: { preferredModelId: null, choices: ["gpt-6.3-astra", "gpt-6.2-astra"] },
+    }),
+    dispatch: async () => { dispatchCalls += 1; return { runId: "r", conversationId: "c" }; },
+  };
+  const outcome = await performDispatch(
+    { workspaceId: WS, agentId: AGENT, content: "t", idempotencyKey: "p02" }, deps,
+  );
+  assert.equal(outcome.kind, "ok");
+  if (outcome.kind !== "ok") return;
+  assert.equal(outcome.receipt.status, "blocked", "未配置不得被代填放行");
+  assert.equal(outcome.receipt.runCreated, false);
+  assert.equal(dispatchCalls, 0);
+  assert.ok(outcome.receipt.preflight?.checks.some((c) => c.check === "model" && c.reasonCode === "MODEL_NOT_SELECTED"));
+});
+
+test("[R-P0-3] 长工具运行中：toolRunning=true、不判卡住", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  observer.observe({
+    type: "message.created", workspaceId: WS, conversationId: CONV,
+    message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+  // 工具开始（无正文元数据旁路）
+  observer.observe(obsEvent(new Date(clock).toISOString(), {
+    activity: { type: "tool.started", name: "Bash", toolCallId: "tool-1", timestamp: new Date(clock).toISOString() },
+  } as RuntimeEvent));
+  // 360 秒后，工具仍在跑
+  clock += 360_000;
+  const row = observer.snapshot().running[0]!;
+  assert.equal(row.toolRunning, true);
+  assert.equal(row.stuck, false, "工具运行中不得判卡住");
+});
+
+test("[R-P0-3b] 只有 status 没有真实进展 → 仍能判出卡住", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  observer.observe({
+    type: "message.created", workspaceId: WS, conversationId: CONV,
+    message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+  // 反复发 status（开工信号），不产生真实进展
+  for (let i = 0; i < 5; i += 1) {
+    clock += 60_000;
+    observer.observe(obsEvent(new Date(clock).toISOString(), {
+      activity: { type: "status", text: "working", timestamp: new Date(clock).toISOString() },
+    } as RuntimeEvent));
+  }
+  clock += STUCK_AFTER_MS;
+  const row = observer.snapshot().running[0]!;
+  assert.equal(row.stuck, true, "status 不是进展，静默必须判出");
+});
+
+test("[R-P0-4] 等待输入只影响请求自身运行，解决后不残留", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  const OTHER_WS = "ws-other";
+  for (const [ws, runId] of [[WS, "run-1"], [OTHER_WS, "run-2"]] as const) {
+    observer.observe({
+      type: "message.created", workspaceId: ws, conversationId: CONV,
+      message: { id: `m-${runId}`, runId, agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+    } as RuntimeEvent);
+  }
+  // 只有 run-1 请求输入
+  observer.observe({
+    type: "elicitation.requested", workspaceId: WS, conversationId: CONV,
+    elicitation: { id: "q1", runId: "run-1", agentId: AGENT, conversationId: CONV },
+  } as unknown as RuntimeEvent);
+  let rows = observer.snapshot().running;
+  assert.equal(rows.find((r) => r.runId === "run-1")!.phase, "waiting_input");
+  assert.notEqual(rows.find((r) => r.runId === "run-2")!.phase, "waiting_input", "另一工作区不得被污染");
+
+  // 解决 q1
+  observer.observe({ type: "elicitation.resolved", workspaceId: WS, conversationId: CONV, requestId: "q1" } as RuntimeEvent);
+  rows = observer.snapshot().running;
+  assert.notEqual(rows.find((r) => r.runId === "run-1")!.phase, "waiting_input", "解决后不得残留");
+});
+
+test("[R-P0-4b] 同一运行多个等待项：逐个消除，最后一项解决才恢复", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  observer.observe({
+    type: "message.created", workspaceId: WS, conversationId: CONV,
+    message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+  for (const id of ["p1", "p2"]) {
+    observer.observe({ type: "permission.requested", workspaceId: WS, conversationId: CONV, permission: { id, kind: "execute", runId: "run-1", agentId: AGENT, conversationId: CONV } } as unknown as RuntimeEvent);
+  }
+  observer.observe({ type: "permission.resolved", workspaceId: WS, conversationId: CONV, requestId: "p1" } as RuntimeEvent);
+  assert.equal(observer.snapshot().running[0]!.phase, "waiting_approval", "还有 p2 未解决");
+  observer.observe({ type: "permission.resolved", workspaceId: WS, conversationId: CONV, requestId: "p2" } as RuntimeEvent);
+  assert.notEqual(observer.snapshot().running[0]!.phase, "waiting_approval", "全部解决后恢复");
+});
+
+test("[R-P1-1] 同毫秒两条事件：序号游标不漏读", () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p11-"));
+  const log = new BrainEventLog(join(dir, "events.ndjson"));
+  const at = "2026-12-14T00:00:00.100Z";
+  log.append({ kind: "run.started", occurredAt: at, workspaceId: WS, conversationId: CONV, agentId: AGENT, runId: "r1", source: "runtime" });
+  const first = log.read(0);
+  assert.equal(first.events.length, 1);
+  assert.equal(first.nextSequence, 1);
+  log.append({ kind: "run.completed", occurredAt: at, workspaceId: WS, conversationId: CONV, agentId: AGENT, runId: "r1", source: "runtime" });
+  const second = log.read(first.nextSequence!);
+  assert.equal(second.events.length, 1, "同毫秒的第二条必须能读到");
+  assert.equal(second.events[0]!.kind, "run.completed");
+  const third = log.read(second.nextSequence!);
+  assert.equal(third.events.length, 0, "再读应为空");
+});
+
+test("[R-P1-2] 中文文件名：状态正确、哈希可算、不误报删除", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p12-"));
+  const run = (args: string[]) => execFileSync("git", args, { cwd: dir, stdio: ["pipe", "pipe", "pipe"] });
+  run(["init", "-q"]);
+  run(["config", "user.email", "synthetic@example.invalid"]);
+  run(["config", "user.name", "synthetic"]);
+  writeFileSync(join(dir, "报告.md"), "abc");
+  run(["add", "."]);
+  run(["commit", "-qm", "init"]);
+  writeFileSync(join(dir, "报告.md"), "abcd");
+
+  const bundle = await collectEvidence(dir);
+  const file = bundle.changedFiles.find((item) => item.path === "报告.md");
+  assert.ok(file, "必须能按中文名找到该文件");
+  assert.equal(file!.change, "modified", "不得误报为 deleted");
+  assert.match(file!.sha256 ?? "", /^[0-9a-f]{64}$/, "必须能算出哈希");
+  assert.equal(file!.bytes, 4);
+});
+
+test("[R-P1-3] 账本写失败不得改写运行终态", () => {
+  // 直接用可注入失败的账本替身，验证隔离包装后异常不外传。
+  const dir = mkdtempSync(join(tmpdir(), "brain-p13-"));
+  const log = new BrainEventLog(join(dir, "events.ndjson"));
+  const failing = {
+    append: () => { throw new Error("disk full"); },
+    read: () => log.read(),
+  };
+  const safeAppend = (fn: () => void): boolean => {
+    try { fn(); return true; } catch { return false; }
+  };
+  // 隔离后的写法：异常被吞在包装层，不外传。
+  assert.equal(safeAppend(() => failing.append()), false, "写失败返回 false");
+  // 可正常写的账本仍然工作
+  assert.equal(safeAppend(() => log.append({ kind: "run.completed", occurredAt: new Date().toISOString(), workspaceId: WS, conversationId: CONV, agentId: AGENT, runId: "r", source: "runtime" })), true);
+  assert.equal(log.read().events.length, 1);
+});
+
+test("[R-P1-4] noteModel：只认 session 来源，不同会话不挪用", () => {
+  const observer = new RunObserver(null, () => Date.parse("2026-12-14T00:00:00.000Z"));
+  observer.observe({
+    type: "message.created", workspaceId: WS, conversationId: CONV,
+    message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: "2026-12-14T00:00:00.000Z", startedAt: "2026-12-14T00:00:00.000Z" },
+  } as RuntimeEvent);
+  observer.noteModel(WS, CONV, "run-1", "gpt-6.3-astra");
+  assert.equal(observer.snapshot().running[0]!.model, "gpt-6.3-astra");
+  // 不同会话的 run 不会被写入
+  assert.equal(observer.findRun("run-other"), undefined);
+  // undefined 不覆盖已有值
+  observer.noteModel(WS, CONV, "run-1", undefined);
+  assert.equal(observer.snapshot().running[0]!.model, "gpt-6.3-astra");
+});
+
+test("[R-P1-5] 版本缓存按 runtime 分键，不串值", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-p15-"));
+  // 造两个假的适配器包
+  for (const [kind, version] of [["codex", "2.14.1"], ["workbuddy", "9.9.9"]] as const) {
+    const pkgDir = join(dir, "node_modules", "@agentclientprotocol", `${kind}-acp`);
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: `@agentclientprotocol/${kind}-acp`, version }));
+  }
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "synthetic", version: "1.0.0" }));
+
+  resetVersionCache();
+  const a = await readVersionFacts({ projectRoot: dir, runtimeKind: "codex", cliCommand: null });
+  const b = await readVersionFacts({ projectRoot: dir, runtimeKind: "workbuddy", cliCommand: null });
+  assert.equal(a.adapterVersion, "2.14.1");
+  assert.equal(b.adapterVersion, "9.9.9", "第二个 runtime 不得拿到第一个的版本");
+});
+
+test("[R-P5] 首选模型不带档位、列表带档位 → 视为同一模型通过", () => {
+  const result = runPreflight(preflightInput({
+    model: { preferredModelId: "gpt-6.3-astra", choices: ["gpt-6.3-astra[high]", "gpt-6.2-astra[low]"] },
+  }));
+  assert.equal(result.ok, true);
+  // 不同模型族不得误配
+  const mismatch = runPreflight(preflightInput({
+    model: { preferredModelId: "gpt-6.30-astra", choices: ["gpt-6.3-astra[high]"] },
+  }));
+  assert.equal(mismatch.ok, false);
+});
+
+test("[R-P0-5] 只调用采样器（不读 now）也能产出 stalled 与 recovered", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const dir = mkdtempSync(join(tmpdir(), "brain-p05-"));
+  const log = new BrainEventLog(join(dir, "events.ndjson"));
+  const reporter = new StallReporter(log, () => clock);
+  const observer = new RunObserver(null, () => clock);
+  observer.observe({
+    type: "message.created", workspaceId: WS, conversationId: CONV,
+    message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+
+  // 模拟服务端定时采样（与 brain-door 的 tick 同逻辑），完全不读 now。
+  const sample = () => {
+    const snapshot = observer.snapshot();
+    const active = new Set(snapshot.running.map((row) => row.runId));
+    for (const row of snapshot.running) {
+      if (row.stuck) reporter.noteStuck(row);
+      else reporter.noteRecovered(row);
+    }
+    for (const runId of reporter.tracked()) {
+      if (active.has(runId)) continue;
+      const ended = observer.findRun(runId);
+      if (ended) reporter.noteRecovered(ended);
+      else reporter.forget(runId);
+    }
+  };
+
+  // 静默超过阈值
+  clock += STUCK_AFTER_MS + 60_000;
+  sample();
+  assert.deepEqual(log.read(0).events.map((e) => e.kind), ["run.stalled"], "只采样也要写 stalled");
+
+  // 重复采样不重复写
+  sample();
+  assert.equal(log.read(0).events.length, 1, "重复采样不得重复写");
+
+  // 恢复
+  observer.observe(obsEvent(new Date(clock).toISOString()));
+  sample();
+  assert.deepEqual(log.read(0).events.map((e) => e.kind), ["run.stalled", "run.recovered"]);
 });

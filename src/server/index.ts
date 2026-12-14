@@ -404,10 +404,62 @@ eventBus.subscribe((event) => {
   if (event.type === "agent.status") {
     pushRunningSummaries();
   }
-  // 大脑正门 v1：运行观察 + 事件账本（只读订阅，不改变 run 生命周期）。
-  brainObserver.observe(scopedEvent);
-  recordBrainEvent(scopedEvent);
+  // 大脑正门 v1：运行观察 + 事件账本。
+  // **必须与 run 生命周期隔离**：EventBus 的订阅是同步的，这里一旦抛错会
+  // 沿 publish 传回 RunManager，把已成功结算的运行改写成 model_error（P1-3）。
+  // 观察器的异常只影响看板数据，账本写失败的只影响事件可读性，都不许波及运行。
+  try {
+    brainObserver.observe(scopedEvent);
+  } catch (error) {
+    reportBrainDegradation("observer", error);
+  }
+  try {
+    recordBrainEvent(scopedEvent);
+  } catch (error) {
+    reportBrainDegradation("event-log", error);
+  }
+  // 模型事实接线（P1-4）：run 结束后把**该会话该席位已确认的模型**登记到观察记录。
+  // 只认 session 来源；同席位不同会话不挪用缓存。
+  if (scopedEvent.type === "run.completed" || scopedEvent.type === "run.failed") {
+    try {
+      noteRunModel(scopedEvent as Extract<RuntimeEvent, { type: "run.completed" | "run.failed" }>);
+    } catch (error) {
+      reportBrainDegradation("model-note", error);
+    }
+  }
 });
+
+/**
+ * 把已确认的模型登记到对应运行上。
+ *
+ * 取值只来自 `agentModelStateStore`（会话实测值，`currentValueSource === "session"`）；
+ * 拿不到就保持 unknown，不猜、不挪用别的会话。
+ */
+function noteRunModel(event: Extract<RuntimeEvent, { type: "run.completed" | "run.failed" }>): void {
+  const workspaceId = "workspaceId" in event && typeof event.workspaceId === "string" ? event.workspaceId : "";
+  const conversationId = "conversationId" in event ? event.conversationId : "";
+  if (!workspaceId || !conversationId) return;
+  const snapshot = agentModelStateStore.get(workspaceId, event.agentId);
+  const model = snapshot && snapshot.currentValueSource === "session"
+    && typeof snapshot.currentValue === "string" && snapshot.currentValue.trim().length > 0
+    ? snapshot.currentValue.trim()
+    : undefined;
+  brainObserver.noteModel(workspaceId, conversationId, event.runId, model);
+}
+
+/**
+ * 大脑侧降级报告：只记一次日志，不抛、不改运行终态。
+ *
+ * 账本写失败会让事件缺失，因此必须可见（打到 stderr），
+ * 但不许把这条路径的异常回抛给 RunManager。
+ */
+const reportedBrainDegradations = new Set<string>();
+function reportBrainDegradation(part: string, error: unknown): void {
+  const key = `${part}:${error instanceof Error ? error.message : String(error)}`.slice(0, 200);
+  if (reportedBrainDegradations.has(key)) return;
+  reportedBrainDegradations.add(key);
+  console.error(`[orbit] brain ${part} degraded: ${key}`);
+}
 
 /**
  * 把 run 生命周期写入持久事件账本。
@@ -1101,16 +1153,12 @@ function initBrainDoor(): void {
       // 不能替代配置意图。
       const configured = configStore.load(workspaceId).find((agent) => agent.id === agentId);
       const configuredModel = configured?.model?.preferredModelId;
-      let preferred = typeof configuredModel === "string" && configuredModel.trim().length > 0
+      // **配置意图**：只有显式配置过才算。未配置就是 null，绝不用列表首项或
+      // 上次会话值代填——那会让"未配置"绕过预检的 MODEL_NOT_SELECTED（P0-2）。
+      // 配置意图与观测值（上次用过什么、有哪些可选）是三件事，互不代写。
+      const preferred = typeof configuredModel === "string" && configuredModel.trim().length > 0
         ? configuredModel.trim()
         : null;
-      // 配置未设定时，回落到**会话实测值**（只有 source=session 才是真的用过），
-      // 再回落到列表首项。这不改变配置意图，只是让未配置的席位可执行。
-      if (preferred === null && snapshot?.currentValueSource === "session"
-        && typeof snapshot.currentValue === "string" && snapshot.currentValue.trim().length > 0) {
-        preferred = snapshot.currentValue.trim();
-      }
-      if (preferred === null && choices.length > 0) preferred = choices[0]!;
       return { preferredModelId: preferred, choices };
     },
     runtimeAvailable: (kind) => {
@@ -1154,6 +1202,8 @@ function initBrainDoor(): void {
 }
 
 initBrainDoor();
+// 启动即采一次基线，之后由 brainDoor 的定时器接管（P0-5：不依赖读 now）。
+if (brainDoor !== null) (brainDoor as BrainDoor).sample();
 reconcileHandoffOperationsAtStartup();
 // 第三步试点：捕获开启时，为既有会话补记压缩标记覆盖起点（每进程每会话一次）。
 if (compactionCaptureEnabled()) {

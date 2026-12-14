@@ -27,11 +27,12 @@ export type VersionFacts = {
 
 type CacheEntry = { at: number; facts: VersionFacts };
 
-let cache: CacheEntry | null = null;
+/** 缓存按"运行时 + CLI + 项目根"分键：同目录先后查两种 runtime 不会互相串值（P1-5）。 */
+const cache = new Map<string, CacheEntry>();
 
 /** 清缓存（测试与长驻进程手动刷新用）。 */
 export function resetVersionCache(): void {
-  cache = null;
+  cache.clear();
 }
 
 /**
@@ -54,7 +55,9 @@ export async function readVersionFacts(
   },
 ): Promise<VersionFacts> {
   const now = options.now ?? (() => Date.now());
-  if (cache && now() - cache.at < CACHE_TTL_MS) return cache.facts;
+  const cacheKey = `${options.runtimeKind ?? ""}\u0000${options.cliCommand ?? ""}\u0000${options.projectRoot}`;
+  const hit = cache.get(cacheKey);
+  if (hit && now() - hit.at < CACHE_TTL_MS) return hit.facts;
 
   const sources: Record<string, string> = {};
 
@@ -89,7 +92,7 @@ export async function readVersionFacts(
   }
 
   const facts: VersionFacts = { orbitBuildId, adapterVersion, cliVersion, sources };
-  cache = { at: now(), facts };
+  cache.set(cacheKey, { at: now(), facts });
   return facts;
 }
 

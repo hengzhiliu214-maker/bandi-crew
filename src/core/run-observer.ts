@@ -43,6 +43,10 @@ export type RunObservation = {
   lastProgressKind?: "model_chunk" | "tool_start" | "tool_update" | "tool_end" | "plan_change";
   /** 正在进行中的工具（并发时为多个）。 */
   activeTools: ObservedTool[];
+  /** 未解决的审批请求 id（按请求逐个消除，不按会话清空）。 */
+  pendingApprovals: string[];
+  /** 未解决的输入请求 id。 */
+  pendingInputs: string[];
   /** 运行实际使用的模型（来自会话快照，未知则不填）。 */
   model?: string;
   /** 终态：completed / failed / cancelled。 */
@@ -91,6 +95,8 @@ type Clock = () => number;
  */
 export class RunObserver {
   private readonly runs = new Map<string, RunObservation>();
+  /** requestId → 该请求所属运行（审批与输入共用）。 */
+  private readonly pendingIndex = new Map<string, RunObservation>();
   private readonly now: Clock;
 
   constructor(
@@ -159,8 +165,10 @@ export class RunObserver {
             observation.lastProgressKind = "plan_change";
             return;
           case "status":
-            // 状态文本是模型的可见输出，算进展。
-            observation.lastProgressAt = activity.timestamp;
+            // 状态行只是"还活着"的信号，**不算持续进展**：
+            // run 开工时就会发一次 status，若把它当进展，卡住计时会被反复重置，
+            // 真正静默的运行反而永远判不出来（P0-3）。
+            // 进展只认模型输出增量、工具状态/结果变更、计划变更。
             return;
           default:
             // error 等不计入进展：它是噪声，不是推进。
@@ -193,25 +201,46 @@ export class RunObserver {
         return;
       }
       case "permission.requested": {
-        const observation = this.byRunOfPermission(event);
-        if (observation) observation.phase = "waiting_approval";
+        // 按**该请求自己的 runId** 定位，不按会话取首条：
+        // 同会话可能有多个运行，按会话猜会把等待态挂到别人的头上（P0-4）。
+        const requestId = String(event.permission.id ?? "");
+        const observation = this.ensureByRunId(event, event.permission.runId, event.permission.agentId);
+        if (!requestId) return;
+        if (!observation.pendingApprovals.includes(requestId)) observation.pendingApprovals.push(requestId);
+        observation.phase = "waiting_approval";
+        this.pendingIndex.set(requestId, observation);
         return;
       }
       case "permission.resolved": {
-        // 只清**本会话**的等待态；不清其它会话，也不在无等待项时把 phase 改成 model。
-        const resolvedConversation = "conversationId" in event && typeof event.conversationId === "string"
-          ? event.conversationId
-          : null;
-        for (const observation of this.runs.values()) {
-          if (observation.phase !== "waiting_approval") continue;
-          if (resolvedConversation !== null && observation.conversationId !== resolvedConversation) continue;
-          observation.phase = "model";
+        // 逐请求消除；该运行的最后一个等待项解决后才恢复真实阶段。
+        const requestId = String(event.requestId ?? "");
+        const observation = this.pendingIndex.get(requestId);
+        if (!observation) return;
+        this.pendingIndex.delete(requestId);
+        observation.pendingApprovals = observation.pendingApprovals.filter((id) => id !== requestId);
+        if (observation.pendingApprovals.length === 0 && observation.pendingInputs.length === 0) {
+          observation.phase = derivePhase(observation);
         }
         return;
       }
       case "elicitation.requested": {
-        for (const observation of this.runs.values()) {
-          if (observation.lifecycle === "running") observation.phase = "waiting_input";
+        // 同上：只标记请求自己的那次运行，绝不遍历全部 running。
+        const requestId = String(event.elicitation.id ?? "");
+        const observation = this.ensureByRunId(event, event.elicitation.runId, event.elicitation.agentId);
+        if (!requestId) return;
+        if (!observation.pendingInputs.includes(requestId)) observation.pendingInputs.push(requestId);
+        observation.phase = "waiting_input";
+        this.pendingIndex.set(requestId, observation);
+        return;
+      }
+      case "elicitation.resolved": {
+        const requestId = String(event.requestId ?? "");
+        const observation = this.pendingIndex.get(requestId);
+        if (!observation) return;
+        this.pendingIndex.delete(requestId);
+        observation.pendingInputs = observation.pendingInputs.filter((id) => id !== requestId);
+        if (observation.pendingApprovals.length === 0 && observation.pendingInputs.length === 0) {
+          observation.phase = derivePhase(observation);
         }
         return;
       }
@@ -219,15 +248,6 @@ export class RunObserver {
         // 其它事件（心跳、availability、model_state）不改变进展时间。
         return;
     }
-  }
-
-  private byRunOfPermission(event: RuntimeEvent): RunObservation | undefined {
-    const conversationId = "conversationId" in event ? event.conversationId : undefined;
-    for (const observation of this.runs.values()) {
-      if (conversationId && observation.conversationId !== conversationId) continue;
-      if (observation.lifecycle === "running") return observation;
-    }
-    return undefined;
   }
 
   /**
@@ -254,6 +274,7 @@ export class RunObserver {
     const created: RunObservation = {
       workspaceId, conversationId, agentId, runId,
       lifecycle: "running", phase: "unknown", activeTools: [],
+      pendingApprovals: [] as string[], pendingInputs: [] as string[],
     };
     this.runs.set(key, created);
     return created;
@@ -330,6 +351,14 @@ export class RunObserver {
     }
   }
 
+  /** 按 runId 查已观察的运行（终态收尾用）。 */
+  findRun(runId: string): RunObservation | undefined {
+    for (const observation of this.runs.values()) {
+      if (observation.runId === runId) return observation;
+    }
+    return undefined;
+  }
+
   /** 测试用：当前已观察的 run 数。 */
   size(): number {
     return this.runs.size;
@@ -342,7 +371,12 @@ function toRow(observation: RunObservation, nowMs: number): NowRow {
   const elapsedSeconds = Number.isFinite(startMs)
     ? Math.max(0, Math.round(((Number.isFinite(endMs) ? endMs : nowMs) - startMs) / 1000))
     : null;
-  const progressMs = observation.lastProgressAt ? Date.parse(observation.lastProgressAt) : NaN;
+  // 空闲基准：优先最后一次真实进展；从未有过进展时**回落到 startedAt**。
+  // 否则"开工后一直没有有效进展"的运行 idleSeconds 会是 null，
+  // 卡住判据永远不成立（P0-3 的反向情形）。
+  const progressMs = observation.lastProgressAt
+    ? Date.parse(observation.lastProgressAt)
+    : (observation.startedAt ? Date.parse(observation.startedAt) : NaN);
   const idleSeconds = Number.isFinite(progressMs) ? Math.max(0, Math.round((nowMs - progressMs) / 1000)) : null;
   const toolRunning = observation.activeTools.length > 0;
   // 关键判据：**有工具在执行就不算卡住**，即便模型长时间没输出。
@@ -393,6 +427,18 @@ function runKeyOf(event: RuntimeEvent): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * 从等待项与工具集合推导运行的真实阶段。
+ *
+ * 所有等待项都解决后，不能一律回到 `model`：该运行可能还有工具在跑。
+ */
+function derivePhase(observation: RunObservation): RunPhase {
+  if (observation.pendingApprovals.length > 0) return "waiting_approval";
+  if (observation.pendingInputs.length > 0) return "waiting_input";
+  if (observation.activeTools.length > 0) return "tool";
+  return "model";
 }
 
 /** 工具 token：有 toolCallId 用它，否则按名字+序号稳定生成。 */

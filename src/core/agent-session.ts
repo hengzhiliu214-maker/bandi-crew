@@ -171,6 +171,51 @@ function replaceTruncatedPrefix(
 /** 达到该长度视为「整条正文/整行」，允许在字段内部按子串替换。 */
 const WHOLE_BODY_MIN_LENGTH = 8;
 
+/**
+ * 把一条活动映射成**只含运行形状、不含正文**的观察事件。
+ *
+ * 交付守卫要求正文先缓冲、判定通过才放出；但工具开始/结束与进展时间是
+ * 运行状态而非正文，缓冲它们会让长工具在结算前对看板完全不可见，
+ * 从而被误判成"没有工具、已卡住"（P0-3）。这里只透出：
+ *   - 类型（tool.started / tool.completed / tool.failed / plan.* / status）
+ *   - 工具关联 id（token 化前的原始 toolCallId，仅用于同一运行内配对）
+ *   - 时间戳
+ * **不透出** input / summary / title / plan 正文 / 错误原文 / 输出正文。
+ */
+function toRunObservationMeta(
+  activity: AgentActivityEvent,
+  _runId: string,
+  _agentId: string,
+): AgentActivityEvent | null {
+  const timestamp = activity.timestamp;
+  switch (activity.type) {
+    case "tool.started":
+      return { type: "tool.started", name: safeToolName(activity.name), ...(activity.toolCallId ? { toolCallId: activity.toolCallId } : {}), timestamp };
+    case "tool.completed":
+      return { type: "tool.completed", name: safeToolName(activity.name), ...(activity.toolCallId ? { toolCallId: activity.toolCallId } : {}), timestamp };
+    case "tool.failed":
+      // 不带 summary：那是工具输出摘要，可能含正文。
+      return { type: "tool.failed", name: safeToolName(activity.name), ...(activity.toolCallId ? { toolCallId: activity.toolCallId } : {}), timestamp };
+    case "plan.updated":
+    case "plan.removed":
+      // 不带 plan 正文，只表示"计划有变化"这一事实。
+      return activity.type === "plan.updated"
+        ? { type: "plan.updated", plan: { format: "items", entries: [] }, timestamp }
+        : { type: "plan.removed", planId: "", timestamp };
+    case "status":
+      // 状态文本由模型产生，可能是正文，**不透出**；但它确实是一次有效进展。
+      return { type: "status", text: "", timestamp };
+    default:
+      // process.text / error 都含正文或原文，一律走缓冲通道。
+      return null;
+  }
+}
+
+/** 工具名只保留短标识，避免把长参数误当名字。 */
+function safeToolName(name: string): string {
+  return typeof name === "string" ? name.slice(0, 64) : "";
+}
+
 /** 出口清洗时替换被拒正文的占位文本。 */
 const REJECTED_PLACEHOLDER = "［内容未交付］";
 
@@ -879,6 +924,19 @@ export class AgentSession {
         if (activity.type === "process.text") {
           const text = String((activity as { text?: string }).text ?? "");
           if (text.trim()) this.producedProcessTexts.push(text);
+        }
+        // **无正文元数据旁路**：工具开始/结束/进展时间只是运行状态的形状，
+        // 不含任何正文，因此不受交付守卫缓冲约束、立即发出。
+        // 否则长工具在结算前对看板不可见，会被误判卡住（P0-3）。
+        const observation = toRunObservationMeta(activity, runId, this.id);
+        if (observation !== null) {
+          this.publish({
+            type: "run.activity",
+            conversationId: this.options.conversationId,
+            agentId: this.id,
+            runId,
+            activity: observation,
+          });
         }
         // 统一控制：**任何**活动都可能携带正文（process.text、plan 正文、
         // 工具摘要、状态文本、错误消息…）。在交付守卫判定之前，一律缓冲，
