@@ -19,6 +19,8 @@ import { translateDeleteFailure, parseDeleteErrorMessage } from "./delete-flow.t
 import { appendTransientProcessActivity, collapseToolExecutions, type ProcessToolActivity, type ProcessToolExecution } from "../shared/process-activity.ts";
 import { WorkAnalysisPanel } from "./WorkAnalysisPanel.tsx";
 import { GraphPanel } from "./GraphPanel.tsx";
+import { NowPanel } from "./NowPanel.tsx";
+import { extractTaskSummaryFromMessages, resolveRightPanelTab, type RightPanelTab } from "./now-panel-model.ts";
 import { FilePreviewPanel } from "./FilePreviewPanel.tsx";
 import * as TDesign from "tdesign-react";
 import {
@@ -116,6 +118,9 @@ function loadActiveView(): ActiveView {
 }
 
 const GRAPH_PANEL_STORAGE_KEY = "orbit.graphPanelVisible";
+const RIGHT_PANEL_TAB_STORAGE_KEY = "orbit.rightPanelTab";
+
+export { resolveRightPanelTab, type RightPanelTab };
 
 export function resolveGraphPanelVisible(stored: string | null): boolean {
   return stored !== "hidden";
@@ -126,6 +131,14 @@ function loadGraphPanelVisible(): boolean {
     return resolveGraphPanelVisible(window.localStorage.getItem(GRAPH_PANEL_STORAGE_KEY));
   } catch {
     return true;
+  }
+}
+
+function loadRightPanelTab(): RightPanelTab {
+  try {
+    return resolveRightPanelTab(window.localStorage.getItem(RIGHT_PANEL_TAB_STORAGE_KEY));
+  } catch {
+    return "graph";
   }
 }
 
@@ -155,6 +168,7 @@ export function App() {
   const [state, setState] = useState<AppState>(initialState);
   const [activeView, setActiveView] = useState<ActiveView>(loadActiveView);
   const [graphPanelVisible, setGraphPanelVisible] = useState<boolean>(loadGraphPanelVisible);
+  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>(loadRightPanelTab);
   const [sessionDataIssue, setSessionDataIssue] = useState(false);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -290,6 +304,14 @@ export function App() {
       // Same trade-off as the view persistence above.
     }
   }, [graphPanelVisible]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RIGHT_PANEL_TAB_STORAGE_KEY, rightPanelTab);
+    } catch {
+      // Tab choice still works for this session when storage is unavailable.
+    }
+  }, [rightPanelTab]);
 
   useEffect(() => {
     try {
@@ -566,6 +588,23 @@ export function App() {
   const handleGraphPanelClose = useCallback(() => {
     setGraphPanelVisible(false);
   }, []);
+  const switchConversationRef = useRef(switchConversation);
+  switchConversationRef.current = switchConversation;
+  const handleNowOpenConversation = useCallback((workspaceId: string, conversationId: string) => {
+    void switchConversationRef.current(conversationId, workspaceId);
+  }, []);
+  const currentTaskSummaries = useMemo(
+    () => extractTaskSummaryFromMessages(state.messages),
+    [state.messages],
+  );
+  const toggleRightPanelTab = useCallback((tab: RightPanelTab) => {
+    if (graphPanelVisible && rightPanelTab === tab) {
+      setGraphPanelVisible(false);
+      return;
+    }
+    setRightPanelTab(tab);
+    setGraphPanelVisible(true);
+  }, [graphPanelVisible, rightPanelTab]);
   const agentIds = useMemo(() => state.agents.map((agent) => agent.id), [state.agents]);
   const hasEnabledAgent = agentIds.length > 0;
   const interactionMode: InteractionMode = state.conversation.interactionMode ?? "direct";
@@ -2274,10 +2313,19 @@ export function App() {
           <div className="conversationHeaderRight">
             <button
               type="button"
-              className={`graphToggleBtn ${graphPanelVisible ? "active" : ""}`}
-              onClick={() => setGraphPanelVisible((visible) => !visible)}
-              title={graphPanelVisible ? "隐藏指令链面板" : "显示指令链面板"}
-              aria-pressed={graphPanelVisible}
+              className={`graphToggleBtn ${graphPanelVisible && rightPanelTab === "now" ? "active" : ""}`}
+              onClick={() => toggleRightPanelTab("now")}
+              title={graphPanelVisible && rightPanelTab === "now" ? "隐藏现在看板" : "打开现在看板（跨工作区实时运行）"}
+              aria-pressed={graphPanelVisible && rightPanelTab === "now"}
+            >
+              现在看板
+            </button>
+            <button
+              type="button"
+              className={`graphToggleBtn ${graphPanelVisible && rightPanelTab === "graph" ? "active" : ""}`}
+              onClick={() => toggleRightPanelTab("graph")}
+              title={graphPanelVisible && rightPanelTab === "graph" ? "隐藏指令链面板" : "显示指令链面板"}
+              aria-pressed={graphPanelVisible && rightPanelTab === "graph"}
             >
               指令链
             </button>
@@ -2671,15 +2719,63 @@ export function App() {
       </section>
       )}
       {graphPanelVisible && activeView === "conversation" ? (
-        <GraphPanel
-          workspaceId={state.workspace.id}
-          conversationId={state.conversation.id}
-          liveSignature={graphLiveSignature}
-          onSessionsIssueChange={setSessionDataIssue}
-          overlay={isCompactViewport}
-          onLocateMessage={handleGraphLocateMessage}
-          onClose={handleGraphPanelClose}
-        />
+        <aside
+          className={`graphPanel${isCompactViewport ? " overlay" : ""}`}
+          aria-label={rightPanelTab === "now" ? "现在看板" : "指令链工作树"}
+        >
+          <header className="rightPanelHeader">
+            <div className="rightPanelTabs" role="tablist" aria-label="右侧面板页签">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === "now"}
+                className={`rightPanelTabBtn${rightPanelTab === "now" ? " active" : ""}`}
+                onClick={() => setRightPanelTab("now")}
+              >
+                现在看板
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === "graph"}
+                className={`rightPanelTabBtn${rightPanelTab === "graph" ? " active" : ""}`}
+                onClick={() => setRightPanelTab("graph")}
+              >
+                指令链
+              </button>
+            </div>
+            <button
+              type="button"
+              className="graphPanelClose"
+              onClick={handleGraphPanelClose}
+              title="隐藏右侧面板"
+              aria-label="隐藏右侧面板"
+            >
+              ×
+            </button>
+          </header>
+          {rightPanelTab === "now" ? (
+            <NowPanel
+              workspaces={workspaces}
+              conversationsByWorkspace={conversationsByWorkspace}
+              currentWorkspaceId={state.workspace.id}
+              currentWorkspaceAgents={state.agents}
+              currentTaskSummaries={currentTaskSummaries}
+              onOpenConversation={handleNowOpenConversation}
+            />
+          ) : (
+            <GraphPanel
+              workspaceId={state.workspace.id}
+              conversationId={state.conversation.id}
+              liveSignature={graphLiveSignature}
+              onSessionsIssueChange={setSessionDataIssue}
+              overlay={isCompactViewport}
+              embedded
+              onLocateMessage={handleGraphLocateMessage}
+              onClose={handleGraphPanelClose}
+            />
+          )}
+        </aside>
       ) : null}
       {previewPath ? (
         <FilePreviewPanel
