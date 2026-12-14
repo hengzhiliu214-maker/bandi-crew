@@ -294,7 +294,51 @@ export class RunObserver {
   }
 
   /** 生成 /api/brain/now 快照。 */
+  /** 观察记录的保留上限：终态记录超过该时长即淘汰。 */
+  static readonly RETAIN_MS = 24 * 60 * 60 * 1000;
+  /** 记录条数硬上限：即便都在保留期内，也不无限增长。 */
+  static readonly MAX_RECORDS = 2000;
+
+  /**
+   * 淘汰过期记录。
+   *
+   * 原实现只过滤**展示**，`runs` Map 与落盘快照都保留全部历史，
+   * 长时间运行后每次 `snapshot()` 与 `persist()` 都要遍历全部记录。
+   * 这里按时间窗 + 条数上限淘汰终态记录；**运行中的记录永不淘汰**。
+   */
+  prune(): void {
+    const nowMs = this.now();
+    const terminal: Array<{ key: string; endedMs: number }> = [];
+    for (const [key, observation] of this.runs) {
+      if (observation.lifecycle !== "terminal") continue;
+      const endedMs = observation.completedAt ? Date.parse(observation.completedAt) : NaN;
+      if (!Number.isFinite(endedMs)) {
+        // 没有结束时间的终态记录（重启前的残留）：用最后已知时间兜底判断，
+        // 都没有就保留——它属于"重启前在跑"，须落盘让重启后能看到。
+        const fallbackMs = observation.startedAt ? Date.parse(observation.startedAt) : NaN;
+        if (Number.isFinite(fallbackMs) && nowMs - fallbackMs > RunObserver.RETAIN_MS) {
+          this.runs.delete(key);
+        }
+        continue;
+      }
+      if (nowMs - endedMs > RunObserver.RETAIN_MS) {
+        this.runs.delete(key);
+        continue;
+      }
+      terminal.push({ key, endedMs });
+    }
+    // 仍超量时，优先淘汰更早结束的。
+    if (this.runs.size > RunObserver.MAX_RECORDS) {
+      terminal.sort((left, right) => left.endedMs - right.endedMs);
+      const excess = this.runs.size - RunObserver.MAX_RECORDS;
+      for (let index = 0; index < excess && index < terminal.length; index += 1) {
+        this.runs.delete(terminal[index]!.key);
+      }
+    }
+  }
+
   snapshot(): NowSnapshot {
+    this.prune();
     const nowMs = this.now();
     const running: NowRow[] = [];
     const recentAbnormal: NowRow[] = [];
@@ -324,6 +368,7 @@ export class RunObserver {
   /** 落盘快照：重启后近 1 小时记录仍可读。 */
   persist(): void {
     if (!this.snapshotPath) return;
+    this.prune();
     const payload = {
       schemaVersion: 1,
       generatedAt: new Date(this.now()).toISOString(),

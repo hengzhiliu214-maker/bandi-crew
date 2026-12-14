@@ -838,3 +838,90 @@ test("[R-P0-5] 只调用采样器（不读 now）也能产出 stalled 与 recove
   sample();
   assert.deepEqual(log.read(0).events.map((e) => e.kind), ["run.stalled", "run.recovered"]);
 });
+
+// ---------- V2 backlog 回归 ----------
+
+test("[R-V2-1] 跨重启幂等：新实例恢复后同键同内容返回原回执", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-v2-idem-"));
+  const file = join(dir, "registry.json");
+  let dispatchCalls = 0;
+  const deps = () => ({
+    buildPreflight: async () => preflightInput(),
+    dispatch: async () => { dispatchCalls += 1; return { runId: `run-${dispatchCalls}`, conversationId: "c" }; },
+  });
+  const body = { workspaceId: WS, agentId: AGENT, content: "idem", idempotencyKey: "restart-key" };
+
+  // 第一个"进程"
+  const first = new DispatchRegistry(file);
+  const r1 = await performDispatch(body, { registry: first, ...deps() });
+  assert.equal(r1.kind, "ok");
+  if (r1.kind !== "ok") return;
+  const firstRunId = r1.receipt.runId;
+  assert.equal(dispatchCalls, 1);
+
+  // 第二个"进程"：全新实例从同一文件恢复
+  const second = new DispatchRegistry(file);
+  const r2 = await performDispatch(body, { registry: second, ...deps() });
+  assert.equal(r2.kind, "ok");
+  if (r2.kind !== "ok") return;
+  assert.equal(dispatchCalls, 1, "重启后不得重复派活");
+  assert.equal(r2.receipt.runId, firstRunId, "必须返回原回执");
+  assert.equal(r2.receipt.operationId, r1.receipt.operationId);
+});
+
+test("[R-V2-2] 跨重启后同键不同内容仍为 409", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-v2-idem2-"));
+  const file = join(dir, "registry.json");
+  let dispatchCalls = 0;
+  const deps = () => ({
+    buildPreflight: async () => preflightInput(),
+    dispatch: async () => { dispatchCalls += 1; return { runId: `run-${dispatchCalls}`, conversationId: "c" }; },
+  });
+  const first = new DispatchRegistry(file);
+  await performDispatch({ workspaceId: WS, agentId: AGENT, content: "A", idempotencyKey: "k" }, { registry: first, ...deps() });
+
+  const second = new DispatchRegistry(file);
+  const conflict = await performDispatch(
+    { workspaceId: WS, agentId: AGENT, content: "B", idempotencyKey: "k" }, { registry: second, ...deps() },
+  );
+  assert.equal(conflict.kind, "conflict");
+  assert.equal(dispatchCalls, 1, "冲突时不得再派活");
+});
+
+test("[R-V2-3] 观察记录留存：超 24 小时的终态记录被淘汰，运行中不淘汰", () => {
+  let clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  const mk = (runId: string, conversationId: string) => observer.observe({
+    type: "message.created", workspaceId: WS, conversationId,
+    message: { id: `m-${runId}`, runId, agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+
+  // 一条已结束（将被淘汰）
+  mk("old-done", CONV);
+  observer.observe({ type: "run.completed", workspaceId: WS, conversationId: CONV, agentId: AGENT, runId: "old-done" } as RuntimeEvent);
+  // 一条仍在跑（永不淘汰）
+  mk("still-running", "conv-live");
+
+  // 推进 25 小时
+  clock += 25 * 60 * 60 * 1000;
+  observer.prune();
+
+  assert.equal(observer.findRun("old-done"), undefined, "超 24 小时的终态记录必须淘汰");
+  assert.ok(observer.findRun("still-running"), "运行中的记录不得淘汰");
+});
+
+test("[R-V2-4] 观察记录留存：条数硬上限生效", () => {
+  const clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  const total = RunObserver.MAX_RECORDS + 50;
+  for (let index = 0; index < total; index += 1) {
+    const runId = `run-${index}`;
+    observer.observe({
+      type: "message.created", workspaceId: WS, conversationId: CONV,
+      message: { id: `m-${runId}`, runId, agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+    } as RuntimeEvent);
+    observer.observe({ type: "run.completed", workspaceId: WS, conversationId: CONV, agentId: AGENT, runId } as RuntimeEvent);
+  }
+  observer.prune();
+  assert.ok(observer.size() <= RunObserver.MAX_RECORDS, `记录数 ${observer.size()} 不得超过上限 ${RunObserver.MAX_RECORDS}`);
+});

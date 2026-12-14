@@ -127,9 +127,11 @@ export class DispatchRegistry {
 
   private persist(): void {
     if (!this.filePath) return;
+    // **必须连同原始幂等键一起落盘**：恢复时若不还原键，重启后同键查询
+    // 会落空，于是同一次派活被重复执行（跨重启幂等失效）。
     const payload = {
-      schemaVersion: 1,
-      receipts: [...this.entries.values()],
+      schemaVersion: 2,
+      entries: [...this.entries.entries()].map(([key, receipt]) => ({ key, receipt })),
     };
     mkdirSync(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.tmp`;
@@ -140,9 +142,19 @@ export class DispatchRegistry {
   private restore(): void {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as { receipts?: DispatchReceipt[] };
-      // 重建 key 需要原幂等键；持久化时把 key 一起存在 workspaceId 里不可靠，
-      // 因此按「同 workspace + 同 requestDigest」近似恢复，不覆盖已有内存态。
+      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as {
+        schemaVersion?: number;
+        entries?: Array<{ key?: unknown; receipt?: DispatchReceipt }>;
+        // 兼容 v1：只有回执数组、无键。
+        receipts?: DispatchReceipt[];
+      };
+      for (const entry of raw.entries ?? []) {
+        if (typeof entry.key === "string" && entry.receipt?.operationId) {
+          this.entries.set(entry.key, entry.receipt);
+        }
+      }
+      // v1 文件没有键信息，只能按 operationId 建索引保留可见性；
+      // 新写入一律用 v2，因此这条分支只影响升级前的历史文件。
       for (const receipt of raw.receipts ?? []) {
         if (receipt?.operationId) {
           this.entries.set(`${receipt.workspaceId}\u0000ops:${receipt.operationId}`, receipt);
