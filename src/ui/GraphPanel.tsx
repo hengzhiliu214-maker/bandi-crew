@@ -784,6 +784,8 @@ function GraphPanelView(props: {
   /** 会话消息签名：变化即（防抖后）重拉导图数据，跟随实时执行。 */
   liveSignature: string;
   overlay?: boolean;
+  /** 嵌入到右侧面板外框时省略外层 aside 与重复头部，不改变导图内部职责。 */
+  embedded?: boolean;
   onLocateMessage: (messageId: string) => void;
   onClose: () => void;
   onSessionsIssueChange?: (issue: boolean) => void;
@@ -1018,17 +1020,8 @@ function GraphPanelView(props: {
 
   const roots = graph?.roots ?? [];
   const latestRootId = roots.at(-1)?.id ?? "";
-  return (
-    <aside className={`graphPanel${props.overlay ? " overlay" : ""}`} aria-label="指令链工作树">
-      <header className="graphPanelHeader">
-        <div className="graphPanelTitle">
-          <strong>指令链</strong>
-          <span>谁派活给谁，实时跟随</span>
-        </div>
-        <button type="button" className="graphPanelClose" onClick={props.onClose} title="隐藏指令链面板" aria-label="隐藏指令链面板">
-          ×
-        </button>
-      </header>
+  const body = (
+    <>
       <div className="graphPanelMeta">
         <span>根任务 {roots.length} 个</span>
         {lastRefresh ? (
@@ -1152,6 +1145,25 @@ function GraphPanelView(props: {
           )}
         </div>
       ) : null}
+    </>
+  );
+
+  if (props.embedded) {
+    return <div className="graphPanelBody">{body}</div>;
+  }
+
+  return (
+    <aside className={`graphPanel${props.overlay ? " overlay" : ""}`} aria-label="指令链工作树">
+      <header className="graphPanelHeader">
+        <div className="graphPanelTitle">
+          <strong>指令链</strong>
+          <span>谁派活给谁，实时跟随</span>
+        </div>
+        <button type="button" className="graphPanelClose" onClick={props.onClose} title="隐藏指令链面板" aria-label="隐藏指令链面板">
+          ×
+        </button>
+      </header>
+      {body}
     </aside>
   );
 }

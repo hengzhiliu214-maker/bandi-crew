@@ -723,19 +723,49 @@ test("[R-P1-3] 账本写失败不得改写运行终态", () => {
   assert.equal(log.read().events.length, 1);
 });
 
-test("[R-P1-4] noteModel：只认 session 来源，不同会话不挪用", () => {
+test("[R-P1-4] 运行中确认的模型：立即可读，不跨会话借值，不覆盖已结束记录", () => {
+  const clock = Date.parse("2026-12-14T00:00:00.000Z");
+  const observer = new RunObserver(null, () => clock);
+  const startRun = (conversationId: string, runId: string) => observer.observe({
+    type: "message.created", workspaceId: WS, conversationId,
+    message: { id: `m-${runId}`, runId, agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: new Date(clock).toISOString(), startedAt: new Date(clock).toISOString() },
+  } as RuntimeEvent);
+  const confirm = (conversationId: string, runId: string, model: string) => observer.observe({
+    type: "run.modelConfirmed", workspaceId: WS, conversationId,
+    agentId: AGENT, runId, model,
+  } as RuntimeEvent);
+
+  // 两个会话各一运行
+  startRun("conv-A", "run-A");
+  startRun("conv-B", "run-B");
+
+  // 只有 conv-A 的运行收到确认（真实回调时机：运行中，终态前）
+  confirm("conv-A", "run-A", "gpt-6.3-astra");
+
+  // 1) 运行中立即可读（不是等终态后回填）
+  const running = observer.snapshot().running;
+  assert.equal(running.find((row) => row.runId === "run-A")!.model, "gpt-6.3-astra");
+  // 2) 另一会话不借值
+  assert.equal(running.find((row) => row.runId === "run-B")!.model, undefined, "另一会话不得借用");
+
+  // 3) 该运行结束后，别的会话再确认不得覆盖它
+  observer.observe({ type: "run.completed", workspaceId: WS, conversationId: "conv-A", agentId: AGENT, runId: "run-A" } as RuntimeEvent);
+  observer.observe({ type: "run.completed", workspaceId: WS, conversationId: "conv-B", agentId: AGENT, runId: "run-B" } as RuntimeEvent);
+  confirm("conv-B", "run-B", "gpt-6.2-astra");
+  assert.equal(observer.findRun("run-A")!.model, "gpt-6.3-astra", "已结束记录不得被覆盖");
+  assert.equal(observer.findRun("run-B")!.model, "gpt-6.2-astra");
+});
+
+test("[R-P1-4b] 无 session 确认时保持 unknown（探测器值不算确认）", () => {
   const observer = new RunObserver(null, () => Date.parse("2026-12-14T00:00:00.000Z"));
   observer.observe({
     type: "message.created", workspaceId: WS, conversationId: CONV,
     message: { id: "m1", runId: "run-1", agentId: AGENT, kind: "agent", content: "", status: "running", runStatus: "running", createdAt: "2026-12-14T00:00:00.000Z", startedAt: "2026-12-14T00:00:00.000Z" },
   } as RuntimeEvent);
-  observer.noteModel(WS, CONV, "run-1", "gpt-6.3-astra");
-  assert.equal(observer.snapshot().running[0]!.model, "gpt-6.3-astra");
-  // 不同会话的 run 不会被写入
-  assert.equal(observer.findRun("run-other"), undefined);
-  // undefined 不覆盖已有值
-  observer.noteModel(WS, CONV, "run-1", undefined);
-  assert.equal(observer.snapshot().running[0]!.model, "gpt-6.3-astra");
+  assert.equal(observer.snapshot().running[0]!.model, undefined, "无确认时不得填值");
+  // 空串确认也不写
+  observer.observe({ type: "run.modelConfirmed", workspaceId: WS, conversationId: CONV, agentId: AGENT, runId: "run-1", model: "" } as RuntimeEvent);
+  assert.equal(observer.snapshot().running[0]!.model, undefined);
 });
 
 test("[R-P1-5] 版本缓存按 runtime 分键，不串值", async () => {

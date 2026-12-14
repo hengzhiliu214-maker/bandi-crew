@@ -842,6 +842,11 @@ export type RuntimeEvent =
   /** 会话级监督可用性变化（前端据此实时显示/撤下横幅）。 */
   | { type: "supervision.updated"; workspaceId?: string; conversationId: string; availability: SupervisionAvailability }
   | { type: "run.sessionId"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; sessionId: string }
+  /**
+   * 本次运行**已确认**的模型（来自该运行的会话配置回报，source=session）。
+   * 与席位级快照不同：它精确归属到某一次运行，用于运行看板显示实际模型。
+   */
+  | { type: "run.modelConfirmed"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; model: string }
   | { type: "run.compactionMarker"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; sessionId: string; messageId?: string }
   | { type: "permission.requested"; workspaceId?: string; conversationId: string; permission: PendingPermission }
   | { type: "permission.resolved"; workspaceId?: string; conversationId: string; requestId: string }

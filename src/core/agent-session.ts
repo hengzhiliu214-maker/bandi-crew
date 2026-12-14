@@ -172,6 +172,21 @@ function replaceTruncatedPrefix(
 const WHOLE_BODY_MIN_LENGTH = 8;
 
 /**
+ * 从会话配置快照里取**本次已确认**的模型。
+ *
+ * 只有 `currentValueSource === "session"` 才是 runtime 真实回报的会话模型；
+ * 探针值（probe）只代表"可选"，不是本次运行用的模型。取不到返回 null，
+ * 调用方保持 unknown，绝不代填。
+ */
+function confirmedModelOf(snapshot: unknown): string | null {
+  if (typeof snapshot !== "object" || snapshot === null) return null;
+  const record = snapshot as { currentValue?: unknown; currentValueSource?: unknown };
+  if (record.currentValueSource !== "session") return null;
+  const value = record.currentValue;
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+/**
  * 把一条活动映射成**只含运行形状、不含正文**的观察事件。
  *
  * 交付守卫要求正文先缓冲、判定通过才放出；但工具开始/结束与进展时间是
@@ -874,9 +889,22 @@ export class AgentSession {
       preferredModelId: this.preferredModelId,
       preferredReasoningValue: this.preferredReasoningValue,
       lastSessionConfig: this.options.modelState?.load(this.id),
-      onSessionConfig: this.options.modelState
-        ? (snapshot) => this.options.modelState!.update(snapshot)
-        : undefined,
+      onSessionConfig: (snapshot) => {
+        // 原职责不变：更新席位级快照（供下次运行惰性应用）。
+        this.options.modelState?.update(snapshot);
+        // 另发**本运行**的模型确认事件：此时 runId 已在闭包里，能精确归属到
+        // 这一次运行，而不是靠终态后从席位共享快照反填（P1-4）。
+        // 只认真实会话确认的模型（source === "session"）；探测值不算确认。
+        const model = confirmedModelOf(snapshot);
+        if (model === null) return;
+        this.publish({
+          type: "run.modelConfirmed",
+          conversationId: this.options.conversationId,
+          agentId: this.id,
+          runId,
+          model,
+        });
+      },
       onSessionCommands: (commands, sessionId) => this.rememberCommands(sessionId, commands),
       onCompactionMarker: (info) => {
         this.publish({

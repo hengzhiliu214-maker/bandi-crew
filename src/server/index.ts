@@ -418,34 +418,10 @@ eventBus.subscribe((event) => {
   } catch (error) {
     reportBrainDegradation("event-log", error);
   }
-  // 模型事实接线（P1-4）：run 结束后把**该会话该席位已确认的模型**登记到观察记录。
-  // 只认 session 来源；同席位不同会话不挪用缓存。
-  if (scopedEvent.type === "run.completed" || scopedEvent.type === "run.failed") {
-    try {
-      noteRunModel(scopedEvent as Extract<RuntimeEvent, { type: "run.completed" | "run.failed" }>);
-    } catch (error) {
-      reportBrainDegradation("model-note", error);
-    }
-  }
+  // 模型归属不再在终态回填：改由 `run.modelConfirmed` 事件在**运行期间**登记，
+  // 精确绑定该 run（P1-4）。终态后从席位共享快照取值既读错时间，也读错归属。
 });
 
-/**
- * 把已确认的模型登记到对应运行上。
- *
- * 取值只来自 `agentModelStateStore`（会话实测值，`currentValueSource === "session"`）；
- * 拿不到就保持 unknown，不猜、不挪用别的会话。
- */
-function noteRunModel(event: Extract<RuntimeEvent, { type: "run.completed" | "run.failed" }>): void {
-  const workspaceId = "workspaceId" in event && typeof event.workspaceId === "string" ? event.workspaceId : "";
-  const conversationId = "conversationId" in event ? event.conversationId : "";
-  if (!workspaceId || !conversationId) return;
-  const snapshot = agentModelStateStore.get(workspaceId, event.agentId);
-  const model = snapshot && snapshot.currentValueSource === "session"
-    && typeof snapshot.currentValue === "string" && snapshot.currentValue.trim().length > 0
-    ? snapshot.currentValue.trim()
-    : undefined;
-  brainObserver.noteModel(workspaceId, conversationId, event.runId, model);
-}
 
 /**
  * 大脑侧降级报告：只记一次日志，不抛、不改运行终态。

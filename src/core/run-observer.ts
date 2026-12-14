@@ -200,6 +200,12 @@ export class RunObserver {
         observation.activeTools = [];
         return;
       }
+      case "run.modelConfirmed": {
+        // 精确归属到该运行：只有本次运行自己的确认值才写进来（P1-4）。
+        const observation = this.ensureByRunId(event, event.runId, event.agentId);
+        if (typeof event.model === "string" && event.model.length > 0) observation.model = event.model;
+        return;
+      }
       case "permission.requested": {
         // 按**该请求自己的 runId** 定位，不按会话取首条：
         // 同会话可能有多个运行，按会话猜会把等待态挂到别人的头上（P0-4）。
@@ -408,7 +414,7 @@ function toRow(observation: RunObservation, nowMs: number): NowRow {
 /** 这些事件没有 runId 就无法定位，缺 runId 时直接忽略。 */
 const REQUIRES_RUN_ID: ReadonlySet<string> = new Set([
   "run.activity", "run.completed", "run.failed", "run.cancelled",
-  "message.created", "message.updated",
+  "message.created", "message.updated", "run.modelConfirmed",
 ]);
 
 function runKeyOf(event: RuntimeEvent): string | null {
@@ -417,6 +423,7 @@ function runKeyOf(event: RuntimeEvent): string | null {
     case "run.completed":
     case "run.failed":
     case "run.cancelled":
+    case "run.modelConfirmed":
       return "runId" in event ? String(event.runId) : null;
     case "message.created":
     case "message.updated": {
