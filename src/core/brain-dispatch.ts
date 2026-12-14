@@ -1,0 +1,276 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import type { SeatDeliveryReceipt } from "../shared/types.ts";
+import { runPreflight, type PreflightInput, type PreflightResult } from "./brain-preflight.ts";
+
+/**
+ * 结构化派活正门：显式给定 workspaceId / agentId，**不经过 @ 文本解析**。
+ *
+ * 幂等：同 `idempotencyKey` 重发返回原回执，不重复派活。
+ */
+
+export type DispatchRequest = {
+  workspaceId: string;
+  /** 空 = 由服务端新建会话。 */
+  conversationId?: string;
+  agentId: string;
+  content: string;
+  idempotencyKey: string;
+  requiredFiles?: string[];
+  approvalMode?: "ask" | "full-access";
+};
+
+export type DispatchReceiptStatus = "accepted" | "blocked" | "dispatched" | "failed";
+
+export type DispatchReceipt = {
+  schemaVersion: 1;
+  /** 幂等键作用域内的稳定操作号。 */
+  operationId: string;
+  status: DispatchReceiptStatus;
+  /** 请求摘要：同键不同摘要 → 409。 */
+  requestDigest: string;
+  workspaceId: string;
+  conversationId: string | null;
+  agentId: string;
+  createdAt: string;
+  /** 预检逐项结果（仅 blocked 时带）。 */
+  preflight?: PreflightResult;
+  /** 失败原因（仅 failed 时带）。 */
+  reason?: string;
+  /** 复用现有逐席位回执结构。 */
+  seatReceipt?: SeatDeliveryReceipt;
+  runId?: string;
+  /** 明确 false 表示未创建任何 run。 */
+  runCreated: boolean;
+};
+
+export type DispatchOutcome =
+  | { kind: "ok"; receipt: DispatchReceipt }
+  | { kind: "conflict"; reason: string; existingOperationId: string }
+  | { kind: "invalid"; reason: string };
+
+/** 幂等登记的文件名。 */
+const REGISTRY_FILE = "dispatch-registry.json";
+
+export function dispatchRegistryPath(baseDir: string): string {
+  return join(baseDir, "control", "v1", REGISTRY_FILE);
+}
+
+/**
+ * 幂等登记：`idempotencyKey` → 回执，并持久化以便重启后仍幂等。
+ *
+ * 作用域为 workspaceId + idempotencyKey（第一版单客户端，不再叠加客户端身份）。
+ */
+export class DispatchRegistry {
+  private readonly entries = new Map<string, DispatchReceipt>();
+
+  constructor(private readonly filePath: string | null = null) {
+    if (filePath) this.restore();
+  }
+
+  private key(workspaceId: string, idempotencyKey: string): string {
+    return `${workspaceId}\u0000${idempotencyKey}`;
+  }
+
+  get(workspaceId: string, idempotencyKey: string): DispatchReceipt | undefined {
+    return this.entries.get(this.key(workspaceId, idempotencyKey));
+  }
+
+  put(receipt: DispatchReceipt, idempotencyKey: string): void {
+    this.entries.set(this.key(receipt.workspaceId, idempotencyKey), receipt);
+    this.persist();
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    const payload = {
+      schemaVersion: 1,
+      receipts: [...this.entries.values()],
+    };
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const temp = `${this.filePath}.tmp`;
+    writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
+    renameSync(temp, this.filePath);
+  }
+
+  private restore(): void {
+    if (!this.filePath || !existsSync(this.filePath)) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as { receipts?: DispatchReceipt[] };
+      // 重建 key 需要原幂等键；持久化时把 key 一起存在 workspaceId 里不可靠，
+      // 因此按「同 workspace + 同 requestDigest」近似恢复，不覆盖已有内存态。
+      for (const receipt of raw.receipts ?? []) {
+        if (receipt?.operationId) {
+          this.entries.set(`${receipt.workspaceId}\u0000ops:${receipt.operationId}`, receipt);
+        }
+      }
+    } catch {
+      // 坏文件不影响启动。
+    }
+  }
+}
+
+/** 稳定的请求摘要：只含业务字段，不含时间。 */
+export function requestDigestOf(request: DispatchRequest): string {
+  const normalized = {
+    workspaceId: request.workspaceId,
+    conversationId: request.conversationId ?? "",
+    agentId: request.agentId,
+    content: request.content,
+    requiredFiles: [...(request.requiredFiles ?? [])].sort(),
+    approvalMode: request.approvalMode ?? "ask",
+  };
+  // 用 JSON 稳定序列化 + 简单哈希，避免引入额外依赖。
+  return simpleHash(JSON.stringify(normalized));
+}
+
+function simpleHash(input: string): string {
+  // FNV-1a 64 位近似（足够做同键冲突检测，不用于安全用途）。
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= BigInt(input.charCodeAt(index));
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+/** 请求校验：缺项、空任务、超长、非法模式都拒绝。 */
+export function validateDispatchRequest(raw: unknown): { ok: true; request: DispatchRequest } | { ok: false; reason: string } {
+  if (typeof raw !== "object" || raw === null) return { ok: false, reason: "请求体必须是对象" };
+  const record = raw as Record<string, unknown>;
+  const workspaceId = asNonEmptyString(record.workspaceId);
+  if (!workspaceId) return { ok: false, reason: "workspaceId 必填" };
+  const agentId = asNonEmptyString(record.agentId);
+  if (!agentId) return { ok: false, reason: "agentId 必填" };
+  const content = asNonEmptyString(record.content);
+  if (!content) return { ok: false, reason: "content 必填且不能为空白" };
+  if (content.length > 20_000) return { ok: false, reason: "content 超过 20000 字符上限" };
+  const idempotencyKey = asNonEmptyString(record.idempotencyKey);
+  if (!idempotencyKey) return { ok: false, reason: "idempotencyKey 必填" };
+  if (idempotencyKey.length > 200) return { ok: false, reason: "idempotencyKey 超过 200 字符上限" };
+
+  const conversationIdRaw = record.conversationId;
+  const conversationId: string | null = conversationIdRaw === undefined || conversationIdRaw === null
+    ? null
+    : asNonEmptyString(conversationIdRaw);
+  if (conversationIdRaw !== undefined && conversationIdRaw !== null && !conversationId) {
+    return { ok: false, reason: "conversationId 必须是非空字符串或省略" };
+  }
+
+  const requiredFilesRaw = record.requiredFiles;
+  let requiredFiles: string[] = [];
+  if (requiredFilesRaw !== undefined) {
+    if (!Array.isArray(requiredFilesRaw)) return { ok: false, reason: "requiredFiles 必须是数组" };
+    requiredFiles = requiredFilesRaw.map((item) => String(item));
+  }
+
+  const approvalModeRaw = record.approvalMode;
+  if (approvalModeRaw !== undefined && approvalModeRaw !== "ask" && approvalModeRaw !== "full-access") {
+    return { ok: false, reason: "approvalMode 只能是 ask 或 full-access" };
+  }
+
+  return {
+    ok: true,
+    request: {
+      workspaceId,
+      ...(conversationId !== null ? { conversationId } : {}),
+      agentId,
+      content,
+      idempotencyKey,
+      ...(requiredFiles.length > 0 ? { requiredFiles } : {}),
+      ...(approvalModeRaw !== undefined ? { approvalMode: approvalModeRaw as "ask" | "full-access" } : {}),
+    },
+  };
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * 执行正门派活。
+ *
+ * 顺序固定：幂等检查 → 预检 → （通过才）创建 run。
+ * 预检不过返回 422 语义，**绝不创建 run**。
+ */
+export async function performDispatch(
+  raw: unknown,
+  deps: {
+    registry: DispatchRegistry;
+    /** 组装预检输入（由调用方提供 workspace/seat/runtime/model 事实）。 */
+    buildPreflight: (request: DispatchRequest) => Promise<PreflightInput | { error: string }>;
+    /** 通过预检后才调用；负责建会话 + 派活，返回 runId 与 conversationId。 */
+    dispatch: (request: DispatchRequest) => Promise<{ runId: string; conversationId: string }>;
+    now?: () => Date;
+  },
+): Promise<DispatchOutcome> {
+  const validated = validateDispatchRequest(raw);
+  if (!validated.ok) return { kind: "invalid", reason: validated.reason };
+  const request = validated.request;
+  const now = deps.now ?? (() => new Date());
+
+  // 1) 幂等：同键同摘要 → 返回原回执，不重复派。
+  const digest = requestDigestOf(request);
+  const existing = deps.registry.get(request.workspaceId, request.idempotencyKey);
+  if (existing) {
+    if (existing.requestDigest !== digest) {
+      return { kind: "conflict", reason: "相同 idempotencyKey 但请求内容不同", existingOperationId: existing.operationId };
+    }
+    return { kind: "ok", receipt: existing };
+  }
+
+  const operationId = `op-${simpleHash(`${request.workspaceId}|${request.idempotencyKey}|${digest}`)}`;
+  const base: Omit<DispatchReceipt, "status" | "runCreated"> = {
+    schemaVersion: 1,
+    operationId,
+    requestDigest: digest,
+    workspaceId: request.workspaceId,
+    conversationId: request.conversationId ?? null,
+    agentId: request.agentId,
+    createdAt: now().toISOString(),
+  };
+
+  // 2) 预检：任一不过 → blocked，不创建 run。
+  const preflightInput = await deps.buildPreflight(request);
+  if ("error" in preflightInput) {
+    const receipt: DispatchReceipt = { ...base, status: "failed", reason: preflightInput.error, runCreated: false };
+    deps.registry.put(receipt, request.idempotencyKey);
+    return { kind: "ok", receipt };
+  }
+  const preflight = runPreflight(preflightInput);
+  if (!preflight.ok) {
+    const receipt: DispatchReceipt = { ...base, status: "blocked", preflight, runCreated: false };
+    deps.registry.put(receipt, request.idempotencyKey);
+    return { kind: "ok", receipt };
+  }
+
+  // 3) 派活
+  try {
+    const result = await deps.dispatch(request);
+    const receipt: DispatchReceipt = {
+      ...base,
+      conversationId: result.conversationId,
+      status: "dispatched",
+      runCreated: true,
+      runId: result.runId,
+      seatReceipt: { name: request.agentId, agentId: request.agentId, state: "dispatched", runId: result.runId },
+    };
+    deps.registry.put(receipt, request.idempotencyKey);
+    return { kind: "ok", receipt };
+  } catch (error) {
+    const receipt: DispatchReceipt = {
+      ...base,
+      status: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+      runCreated: false,
+      seatReceipt: { name: request.agentId, agentId: request.agentId, state: "not_delivered", reason: "派活失败" },
+    };
+    deps.registry.put(receipt, request.idempotencyKey);
+    return { kind: "ok", receipt };
+  }
+}

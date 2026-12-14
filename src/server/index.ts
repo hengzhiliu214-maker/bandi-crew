@@ -56,7 +56,7 @@ import { initialAgentConfigsForWorkspacePreset } from "../core/workspace-agent-p
 import { getWorkspacePresets } from "../core/workspace-presets.ts";
 import { migrateChannelLayer } from "../core/migrate-channel-layer.ts";
 import { cleanupHistory } from "../core/history-retention.ts";
-import type { AgentCommandsSnapshot, AgentConfigWithModelState, AgentModelProbeResponse, AgentModelProbeState, AgentModelStateSnapshot, ApprovalMode, Conversation, ConversationGraph, ConversationGraphCheckpoints, ConversationGraphProblems, ConversationGraphSessions, ConversationInfo, ElicitationResponse, InteractionMode, MessagePage, PermissionDecision, RunningSummary, SupervisorConfig, SupervisionAvailability, WorkspaceInfo, AgentId, ChatMessage } from "../shared/types.ts";
+import type { AgentCommandsSnapshot, AgentConfigWithModelState, AgentModelProbeResponse, AgentModelProbeState, AgentModelStateSnapshot, ApprovalMode, Conversation, ConversationGraph, ConversationGraphCheckpoints, ConversationGraphProblems, ConversationGraphSessions, ConversationInfo, ElicitationResponse, InteractionMode, MessagePage, PermissionDecision, RunningSummary, SupervisorConfig, SupervisionAvailability, WorkspaceInfo, AgentId, ChatMessage, RuntimeEvent } from "../shared/types.ts";
 import { isAgentRuntimeKind, isInteractionMode } from "../shared/types.ts";
 import { ATTACHMENT_LIMITS } from "../shared/types.ts";
 import { AttachmentStore } from "../core/attachment-store.ts";
@@ -79,6 +79,11 @@ import { buildWorkspaceWorkAnalysis } from "./workspace-work-analysis.ts";
 import { resolveRevealTarget, revealInFileManager } from "./local-path-reveal.ts";
 import { buildFilePreview, buildRawPreviewHeaders, previewRoots, readRawPreview } from "./local-path-preview.ts";
 import { isLoopbackHostHeader } from "./request-host.ts";
+import { createBrainDoor, type BrainDoor } from "./brain-door.ts";
+import { BrainEventLog, brainEventsPath } from "../core/brain-event-log.ts";
+import { readVersionFacts } from "../core/brain-version.ts";
+import { resolveOrbitDataRoot } from "../core/orbit-data-root.ts";
+import { RunObserver, observerSnapshotPath } from "../core/run-observer.ts";
 
 const DEFAULT_PORT = 4317;
 /** 本地 API 无鉴权，只监听 IPv4 回环；浏览器访问 localhost 会回落到 127.0.0.1。 */
@@ -108,6 +113,11 @@ const execFileAsync = promisify(execFile);
 
 // --- Shared singletons ---
 const eventBus = new EventBus();
+
+/** 大脑正门 v1：运行观察 + 事件账本，与事件总线单向接线（只读订阅）。 */
+const brainObserver = new RunObserver(observerSnapshotPath(resolveOrbitDataRoot()));
+const brainEventLog = new BrainEventLog(brainEventsPath(resolveOrbitDataRoot()));
+let brainDoor: BrainDoor | null = null;
 const sseHub = new SseHub();
 /** 默认接收人变更的操作登记（Dot 0096 终结屏障）：按会话串行并记录终结状态。 */
 const defaultAgentOperations = new DefaultAgentOperationRegistry();
@@ -394,7 +404,48 @@ eventBus.subscribe((event) => {
   if (event.type === "agent.status") {
     pushRunningSummaries();
   }
+  // 大脑正门 v1：运行观察 + 事件账本（只读订阅，不改变 run 生命周期）。
+  brainObserver.observe(scopedEvent);
+  recordBrainEvent(scopedEvent);
 });
+
+/**
+ * 把 run 生命周期写入持久事件账本。
+ *
+ * 只写四类：完成、失败、取消、待审批。其余（心跳、availability、model_state）
+ * 不进账本，避免噪声淹没真正需要 Muse 看见的事件。
+ */
+function recordBrainEvent(event: RuntimeEvent): void {
+  const base = {
+    workspaceId: "workspaceId" in event && typeof event.workspaceId === "string" ? event.workspaceId : "",
+    conversationId: "conversationId" in event && typeof event.conversationId === "string" ? event.conversationId : "",
+    occurredAt: new Date().toISOString(),
+    source: "runtime" as const,
+  };
+  switch (event.type) {
+    case "run.completed":
+      brainEventLog.append({ ...base, kind: "run.completed", agentId: event.agentId, runId: event.runId });
+      return;
+    case "run.failed":
+      brainEventLog.append({
+        ...base, kind: "run.failed", agentId: event.agentId, runId: event.runId,
+        reasonCode: event.runOutcome ?? "failed",
+      });
+      return;
+    case "run.cancelled":
+      brainEventLog.append({ ...base, kind: "run.cancelled", agentId: event.agentId, runId: event.runId });
+      return;
+    case "permission.requested":
+      brainEventLog.append({
+        ...base, kind: "permission.requested", agentId: "",
+        runId: String(event.permission.id ?? ""),
+        reasonCode: event.permission.kind ?? "permission",
+      });
+      return;
+    default:
+      return;
+  }
+}
 
 let lastRunningSummariesJson = "";
 
@@ -1012,6 +1063,97 @@ function reconcileHandoffOperationsAtStartup(): void {
 // --- Initialize ---
 migrateChannelLayer();
 initActiveContext();
+
+/**
+ * 初始化大脑正门 v1。
+ *
+ * 依赖全部取自既有事实源：workspaceStore / conversationStore / agentConfigStore /
+ * runtimeAvailability / agentModelStateStore。新增能力不复制这些状态。
+ */
+/** AgentRuntimeKind → runtime probe 的键（runner 标识）。 */
+function runtimeProbeKey(kind: string): string {
+  switch (kind) {
+    case "claude-code": return "claude-agent-acp";
+    case "codex": return "codex-acp";
+    case "codebuddy": return "codebuddy";
+    case "dsh": return "dsh";
+    case "workbuddy": return "workbuddy";
+    default: return kind;
+  }
+}
+
+function initBrainDoor(): void {
+  brainDoor = createBrainDoor({
+    baseDir: resolveOrbitDataRoot(),
+    getWorkspace: (workspaceId) => {
+      const workspace = workspaceStore.get(workspaceId);
+      return workspace ? { id: workspace.id, path: workspace.path } : null;
+    },
+    hasConversation: (workspaceId, conversationId) => Boolean(conversationStore.get(workspaceId, conversationId)),
+    listAgents: (workspaceId) => configStore.load(workspaceId),
+    modelFacts: (workspaceId, agentId) => {
+      const snapshot = agentModelStateStore.get(workspaceId, agentId);
+      const choices = Array.isArray(snapshot?.choices)
+        ? snapshot!.choices.map((choice) => String((choice as { value?: unknown }).value ?? choice))
+        : [];
+      // 首选模型读**配置**里的 preferredModelId（AgentConfig，issue #142），
+      // 这是"这一席位应当用哪个模型"的权威值。会话快照只说明上次跑过什么，
+      // 不能替代配置意图。
+      const configured = configStore.load(workspaceId).find((agent) => agent.id === agentId);
+      const configuredModel = configured?.model?.preferredModelId;
+      let preferred = typeof configuredModel === "string" && configuredModel.trim().length > 0
+        ? configuredModel.trim()
+        : null;
+      // 配置未设定时，回落到**会话实测值**（只有 source=session 才是真的用过），
+      // 再回落到列表首项。这不改变配置意图，只是让未配置的席位可执行。
+      if (preferred === null && snapshot?.currentValueSource === "session"
+        && typeof snapshot.currentValue === "string" && snapshot.currentValue.trim().length > 0) {
+        preferred = snapshot.currentValue.trim();
+      }
+      if (preferred === null && choices.length > 0) preferred = choices[0]!;
+      return { preferredModelId: preferred, choices };
+    },
+    runtimeAvailable: (kind) => {
+      // runtimeAvailability 以 runner 标识为键（如 codex-acp），
+      // 而席位配置里是 AgentRuntimeKind（如 codex）。两者不同名，需显式映射。
+      const probe = runtimeAvailability.get(kind) ?? runtimeAvailability.get(runtimeProbeKey(kind));
+      return probe?.available === true;
+    },
+    versions: async (runtimeKind) => {
+      // 真实来源：package.json / node_modules 实际安装的适配器包 / CLI --version。
+      // 带 5 分钟缓存与 5 秒超时；读不到的单项返回 null（标 unknown，不阻断执行）。
+      const facts = await readVersionFacts({
+        projectRoot: process.cwd(),
+        runtimeKind: runtimeKind || undefined,
+        cliCommand: runtimeKind || null,
+      });
+      return {
+        orbitBuildId: facts.orbitBuildId,
+        adapterVersion: facts.adapterVersion,
+        cliVersion: facts.cliVersion,
+      };
+    },
+    createConversation: (workspaceId, name) => {
+      const created = conversationStore.create(workspaceId, name);
+      return { id: created.id };
+    },
+    dispatchRun: ({ workspaceId, conversationId, agentId, content, approvalMode }) => {
+      const ctx = getOrCreateContext(workspaceId, conversationId);
+      // 正门不解析 @ 文本：content 直接作为 prompt，agentId 显式给定。
+      // 复用既有消息存储与 run 队列，因此回执/观察/账本全部沿用现有链路。
+      const message = ctx.messages.add({
+        kind: "user", content, status: "sent", approvalMode,
+      } as Parameters<typeof ctx.messages.add>[0]);
+      eventBus.publish({ type: "message.created", conversationId, message });
+      const run = ctx.runManager.enqueue(agentId, content, message);
+      return { runId: run.id };
+    },
+    observer: brainObserver,
+    eventLog: brainEventLog,
+  });
+}
+
+initBrainDoor();
 reconcileHandoffOperationsAtStartup();
 // 第三步试点：捕获开启时，为既有会话补记压缩标记覆盖起点（每进程每会话一次）。
 if (compactionCaptureEnabled()) {
@@ -1115,6 +1257,17 @@ const server = http.createServer(async (req, res) => {
         conversationId: url.searchParams.get("conversationId") || undefined,
       }, Number.isFinite(lastEventId) ? lastEventId : undefined);
       return;
+    }
+
+    // 大脑正门 v1（结构化派活 / 现在看板 / 事件账本 / 证据采集）。
+    // 放在同步路由链之前：这些端点需要 await，且路径前缀唯一，不会吞掉既有路由。
+    if (brainDoor && url.pathname.startsWith("/api/brain/")) {
+      try {
+        if (await brainDoor.handle(req, url, res, sendJson)) return;
+      } catch (error) {
+        sendJson(res, 500, { ok: false, message: error instanceof Error ? error.message : String(error) });
+        return;
+      }
     }
 
     // State

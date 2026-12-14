@@ -1,0 +1,407 @@
+import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import type { RuntimeEvent } from "../shared/types.ts";
+
+/**
+ * 运行观察：只读订阅事件总线，不改 run 生命周期。
+ *
+ * 设计约束（来自 Codex 设计 3.2 的"四种时间不混用"）：
+ *   - `lastProgressAt` 只由**真实进展**推进：模型输出增量、工具状态/结果变更、
+ *     计划变更。重复状态帧、心跳、轮询、空白打印都不续期。
+ *   - `activeTools` 是**集合**：并发工具各自 token，完成一个不清空全部。
+ *   - 长工具在跑时**不算卡住**，即便长时间没有模型输出。
+ */
+
+/** 无活动超过该秒数、且没有工具在进行中，才判定 stuck。 */
+export const STUCK_AFTER_MS = 300_000;
+
+/** 近 1 小时的异常结束记录保留在快照里。 */
+export const RECENT_WINDOW_MS = 3_600_000;
+
+export type RunPhase = "model" | "tool" | "waiting_approval" | "waiting_input" | "unknown";
+
+export type ObservedTool = {
+  token: string;
+  startedAt: string;
+  lastUpdateAt: string;
+};
+
+/** 一条被观察的运行。字段名与设计文档对齐，便于前端直接消费。 */
+export type RunObservation = {
+  workspaceId: string;
+  conversationId: string;
+  agentId: string;
+  runId: string;
+  lifecycle: "queued" | "running" | "cancelling" | "terminal";
+  phase: RunPhase;
+  queuedAt?: string;
+  startedAt?: string;
+  completedAt?: string;
+  /** 最后一次**真实进展**的时间（不含心跳/重复帧）。 */
+  lastProgressAt?: string;
+  lastProgressKind?: "model_chunk" | "tool_start" | "tool_update" | "tool_end" | "plan_change";
+  /** 正在进行中的工具（并发时为多个）。 */
+  activeTools: ObservedTool[];
+  /** 运行实际使用的模型（来自会话快照，未知则不填）。 */
+  model?: string;
+  /** 终态：completed / failed / cancelled。 */
+  outcome?: string;
+  /** 终态原因摘要，用于异常列表。 */
+  reason?: string;
+};
+
+/** 派给 /api/brain/now 的单行数据。 */
+export type NowRow = {
+  workspaceId: string;
+  conversationId: string;
+  agentId: string;
+  runId: string;
+  lifecycle: RunObservation["lifecycle"];
+  phase: RunPhase;
+  /** 已跑秒数：terminal 用 completedAt-startedAt，否则用 now-startedAt。 */
+  elapsedSeconds: number | null;
+  /** 距最后一次真实进展的秒数。 */
+  idleSeconds: number | null;
+  /** 无进展超过 STUCK_AFTER_MS 且无工具在跑。 */
+  stuck: boolean;
+  /** 当前是否有工具在执行（长工具不算卡住）。 */
+  toolRunning: boolean;
+  model?: string;
+  startedAt?: string;
+  lastProgressAt?: string;
+  outcome?: string;
+  reason?: string;
+};
+
+export type NowSnapshot = {
+  generatedAt: string;
+  stuckAfterMs: number;
+  running: NowRow[];
+  /** 近 1 小时内异常结束（failed / cancelled）。 */
+  recentAbnormal: NowRow[];
+};
+
+type Clock = () => number;
+
+/**
+ * 运行观察器。
+ *
+ * 只持有内存态 + 一个落盘快照；观察不到的事件不会伪造。
+ */
+export class RunObserver {
+  private readonly runs = new Map<string, RunObservation>();
+  private readonly now: Clock;
+
+  constructor(
+    private readonly snapshotPath: string | null = null,
+    now: Clock = () => Date.now(),
+  ) {
+    this.now = now;
+    if (snapshotPath) this.restore();
+  }
+
+  /** 事件驱动的观察入口。只读，不改变任何 run 状态。 */
+  observe(event: RuntimeEvent): void {
+    // 只对"必须带 runId 才能定位"的事件做预过滤。
+    // 审批/输入类事件没有 runId（它们按会话定位），不能被这里拦掉。
+    if (REQUIRES_RUN_ID.has(event.type) && runKeyOf(event) === null) return;
+    switch (event.type) {
+      case "message.created":
+      case "message.updated": {
+        // 只处理带 runId 的 agent 消息，作为 startedAt/终态的事实来源。
+        const message = event.message;
+        if (!message.runId) return;
+        const observation = this.ensure(event, message.runId, message.agentId ?? "unknown");
+        if (message.startedAt) observation.startedAt = message.startedAt;
+        if (message.completedAt) observation.completedAt = message.completedAt;
+        if (message.runStatus === "running") observation.lifecycle = "running";
+        else if (message.runStatus === "queued") observation.lifecycle = "queued";
+        else if (message.runStatus === "cancelling") observation.lifecycle = "cancelling";
+        else if (message.runStatus === "completed" || message.runStatus === "failed" || message.runStatus === "cancelled") {
+          observation.lifecycle = "terminal";
+          observation.outcome = message.runStatus;
+          if (message.runOutcomeDetail?.message) observation.reason = message.runOutcomeDetail.message;
+        }
+        return;
+      }
+      case "run.activity": {
+        // 真实进展：模型输出增量、工具状态/结果变更、计划变更。
+        const observation = this.ensure(event, event.runId, event.agentId);
+        const activity = event.activity;
+        switch (activity.type) {
+          case "process.text":
+            observation.lastProgressAt = activity.timestamp;
+            observation.lastProgressKind = "model_chunk";
+            observation.phase = "model";
+            return;
+          case "tool.started": {
+            observation.lastProgressAt = activity.timestamp;
+            observation.lastProgressKind = "tool_start";
+            observation.phase = "tool";
+            const token = toolToken(activity.toolCallId, activity.name, observation.activeTools.length);
+            observation.activeTools.push({ token, startedAt: activity.timestamp, lastUpdateAt: activity.timestamp });
+            return;
+          }
+          case "tool.completed":
+          case "tool.failed": {
+            observation.lastProgressAt = activity.timestamp;
+            observation.lastProgressKind = "tool_end";
+            // 只移除**这一个**工具，并发工具不受影响。
+            const token = toolToken(activity.toolCallId, activity.name, -1);
+            observation.activeTools = observation.activeTools.filter((tool) => tool.token !== token);
+            if (observation.activeTools.length === 0) observation.phase = "model";
+            return;
+          }
+          case "plan.updated":
+          case "plan.removed":
+            observation.lastProgressAt = activity.timestamp;
+            observation.lastProgressKind = "plan_change";
+            return;
+          case "status":
+            // 状态文本是模型的可见输出，算进展。
+            observation.lastProgressAt = activity.timestamp;
+            return;
+          default:
+            // error 等不计入进展：它是噪声，不是推进。
+            return;
+        }
+      }
+      case "run.completed": {
+        const observation = this.ensureByRunId(event, event.runId, event.agentId);
+        observation.lifecycle = "terminal";
+        observation.outcome = "completed";
+        observation.completedAt = observation.completedAt ?? new Date(this.now()).toISOString();
+        observation.activeTools = [];
+        return;
+      }
+      case "run.failed": {
+        const observation = this.ensureByRunId(event, event.runId, event.agentId);
+        observation.lifecycle = "terminal";
+        observation.outcome = "failed";
+        observation.completedAt = observation.completedAt ?? new Date(this.now()).toISOString();
+        observation.reason = event.error;
+        observation.activeTools = [];
+        return;
+      }
+      case "run.cancelled": {
+        const observation = this.ensureByRunId(event, event.runId, event.agentId);
+        observation.lifecycle = "terminal";
+        observation.outcome = "cancelled";
+        observation.completedAt = observation.completedAt ?? new Date(this.now()).toISOString();
+        observation.activeTools = [];
+        return;
+      }
+      case "permission.requested": {
+        const observation = this.byRunOfPermission(event);
+        if (observation) observation.phase = "waiting_approval";
+        return;
+      }
+      case "permission.resolved": {
+        // 只清**本会话**的等待态；不清其它会话，也不在无等待项时把 phase 改成 model。
+        const resolvedConversation = "conversationId" in event && typeof event.conversationId === "string"
+          ? event.conversationId
+          : null;
+        for (const observation of this.runs.values()) {
+          if (observation.phase !== "waiting_approval") continue;
+          if (resolvedConversation !== null && observation.conversationId !== resolvedConversation) continue;
+          observation.phase = "model";
+        }
+        return;
+      }
+      case "elicitation.requested": {
+        for (const observation of this.runs.values()) {
+          if (observation.lifecycle === "running") observation.phase = "waiting_input";
+        }
+        return;
+      }
+      default:
+        // 其它事件（心跳、availability、model_state）不改变进展时间。
+        return;
+    }
+  }
+
+  private byRunOfPermission(event: RuntimeEvent): RunObservation | undefined {
+    const conversationId = "conversationId" in event ? event.conversationId : undefined;
+    for (const observation of this.runs.values()) {
+      if (conversationId && observation.conversationId !== conversationId) continue;
+      if (observation.lifecycle === "running") return observation;
+    }
+    return undefined;
+  }
+
+  /**
+   * 取记录：先按完整键匹配，匹配不到再按 runId 兜底。
+   *
+   * runId 在进程内唯一，终态事件可能不带 workspaceId（或带得与消息事件不同），
+   * 按 runId 兜底可避免同一次运行被拆成两条记录。
+   */
+  private ensureByRunId(event: RuntimeEvent, runId: string, agentId: string): RunObservation {
+    for (const observation of this.runs.values()) {
+      if (observation.runId === runId) return observation;
+    }
+    return this.ensure(event, runId, agentId);
+  }
+
+  private ensure(event: RuntimeEvent, runId: string, agentId: string): RunObservation {
+    const workspaceId = "workspaceId" in event && typeof event.workspaceId === "string" ? event.workspaceId : "";
+    const conversationId = "conversationId" in event && typeof event.conversationId === "string"
+      ? event.conversationId
+      : "";
+    const key = `${workspaceId}\u0000${conversationId}\u0000${runId}`;
+    const existing = this.runs.get(key);
+    if (existing) return existing;
+    const created: RunObservation = {
+      workspaceId, conversationId, agentId, runId,
+      lifecycle: "running", phase: "unknown", activeTools: [],
+    };
+    this.runs.set(key, created);
+    return created;
+  }
+
+  /** 记录该 run 实际使用的模型（由调用方从会话快照取，不猜）。 */
+  noteModel(workspaceId: string, conversationId: string, runId: string, model: string | undefined): void {
+    if (!model) return;
+    const observation = this.runs.get(`${workspaceId}\u0000${conversationId}\u0000${runId}`);
+    if (observation) observation.model = model;
+  }
+
+  /** 生成 /api/brain/now 快照。 */
+  snapshot(): NowSnapshot {
+    const nowMs = this.now();
+    const running: NowRow[] = [];
+    const recentAbnormal: NowRow[] = [];
+    for (const observation of this.runs.values()) {
+      const row = toRow(observation, nowMs);
+      if (observation.lifecycle === "terminal") {
+        const endedMs = observation.completedAt ? Date.parse(observation.completedAt) : NaN;
+        const isAbnormal = observation.outcome === "failed" || observation.outcome === "cancelled";
+        if (isAbnormal && Number.isFinite(endedMs) && nowMs - endedMs <= RECENT_WINDOW_MS) {
+          recentAbnormal.push(row);
+        }
+        continue;
+      }
+      running.push(row);
+    }
+    const byAge = (a: NowRow, b: NowRow) => (b.elapsedSeconds ?? 0) - (a.elapsedSeconds ?? 0);
+    running.sort(byAge);
+    recentAbnormal.sort(byAge);
+    return {
+      generatedAt: new Date(nowMs).toISOString(),
+      stuckAfterMs: STUCK_AFTER_MS,
+      running,
+      recentAbnormal,
+    };
+  }
+
+  /** 落盘快照：重启后近 1 小时记录仍可读。 */
+  persist(): void {
+    if (!this.snapshotPath) return;
+    const payload = {
+      schemaVersion: 1,
+      generatedAt: new Date(this.now()).toISOString(),
+      runs: [...this.runs.values()],
+    };
+    mkdirSync(dirname(this.snapshotPath), { recursive: true });
+    const temp = `${this.snapshotPath}.tmp`;
+    writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
+    renameSync(temp, this.snapshotPath);
+  }
+
+  private restore(): void {
+    if (!this.snapshotPath || !existsSync(this.snapshotPath)) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.snapshotPath, "utf8")) as {
+        runs?: Array<RunObservation>;
+      };
+      for (const observation of raw.runs ?? []) {
+        if (!observation?.runId) continue;
+        const key = `${observation.workspaceId}\u0000${observation.conversationId}\u0000${observation.runId}`;
+        // 重启前仍在跑的，标为 terminal(unknown)，**不刷新 startedAt**。
+        if (observation.lifecycle !== "terminal") {
+          observation.lifecycle = "terminal";
+          observation.outcome = observation.outcome ?? "unknown";
+          observation.activeTools = [];
+        }
+        this.runs.set(key, observation);
+      }
+    } catch {
+      // 快照损坏不影响启动。
+    }
+  }
+
+  /** 测试用：当前已观察的 run 数。 */
+  size(): number {
+    return this.runs.size;
+  }
+}
+
+function toRow(observation: RunObservation, nowMs: number): NowRow {
+  const startMs = observation.startedAt ? Date.parse(observation.startedAt) : NaN;
+  const endMs = observation.completedAt ? Date.parse(observation.completedAt) : NaN;
+  const elapsedSeconds = Number.isFinite(startMs)
+    ? Math.max(0, Math.round(((Number.isFinite(endMs) ? endMs : nowMs) - startMs) / 1000))
+    : null;
+  const progressMs = observation.lastProgressAt ? Date.parse(observation.lastProgressAt) : NaN;
+  const idleSeconds = Number.isFinite(progressMs) ? Math.max(0, Math.round((nowMs - progressMs) / 1000)) : null;
+  const toolRunning = observation.activeTools.length > 0;
+  // 关键判据：**有工具在执行就不算卡住**，即便模型长时间没输出。
+  const stuck = observation.lifecycle !== "terminal"
+    && !toolRunning
+    && observation.phase !== "waiting_approval"
+    && observation.phase !== "waiting_input"
+    && idleSeconds !== null
+    && idleSeconds * 1000 > STUCK_AFTER_MS;
+  return {
+    workspaceId: observation.workspaceId,
+    conversationId: observation.conversationId,
+    agentId: observation.agentId,
+    runId: observation.runId,
+    lifecycle: observation.lifecycle,
+    phase: observation.phase,
+    elapsedSeconds,
+    idleSeconds,
+    stuck,
+    toolRunning,
+    ...(observation.model !== undefined ? { model: observation.model } : {}),
+    ...(observation.startedAt !== undefined ? { startedAt: observation.startedAt } : {}),
+    ...(observation.lastProgressAt !== undefined ? { lastProgressAt: observation.lastProgressAt } : {}),
+    ...(observation.outcome !== undefined ? { outcome: observation.outcome } : {}),
+    ...(observation.reason !== undefined ? { reason: observation.reason } : {}),
+  };
+}
+
+/** 这些事件没有 runId 就无法定位，缺 runId 时直接忽略。 */
+const REQUIRES_RUN_ID: ReadonlySet<string> = new Set([
+  "run.activity", "run.completed", "run.failed", "run.cancelled",
+  "message.created", "message.updated",
+]);
+
+function runKeyOf(event: RuntimeEvent): string | null {
+  switch (event.type) {
+    case "run.activity":
+    case "run.completed":
+    case "run.failed":
+    case "run.cancelled":
+      return "runId" in event ? String(event.runId) : null;
+    case "message.created":
+    case "message.updated": {
+      // 消息事件的 runId 在 `message` 上，不在事件顶层。
+      const runId = (event.message as { runId?: unknown }).runId;
+      return typeof runId === "string" && runId.length > 0 ? runId : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** 工具 token：有 toolCallId 用它，否则按名字+序号稳定生成。 */
+function toolToken(toolCallId: string | undefined, name: string, index: number): string {
+  if (toolCallId) return toolCallId;
+  return `${name}#${index < 0 ? "x" : index}`;
+}
+
+/** 观察器快照文件路径（放在数据目录下，与其它状态同级）。 */
+export function observerSnapshotPath(baseDir: string): string {
+  return join(baseDir, "control", "v1", "run-observations.json");
+}
