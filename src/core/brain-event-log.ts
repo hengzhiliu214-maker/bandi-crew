@@ -15,7 +15,9 @@ export type BrainEventKind =
   | "run.cancelled"
   | "run.stalled"
   | "run.recovered"
-  | "permission.requested";
+  | "permission.requested"
+  /** 终止闸：阶段到线，需要 Muse 裁定。 */
+  | "gate.decision_required";
 
 export type BrainEvent = {
   schemaVersion: 1;

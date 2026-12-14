@@ -8427,3 +8427,54 @@ button:active:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+
+/* 现在看板：待裁定阶段（终止闸最小版） */
+.nowMetaPending {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.nowPendingCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  border-left: 3px solid #b45309;
+  border-radius: 6px;
+  background: rgba(180, 83, 9, 0.06);
+}
+
+.nowPendingHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nowPendingBadge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: rgba(180, 83, 9, 0.16);
+  color: #92400e;
+}
+
+.nowPendingReasons {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nowPendingReason {
+  font-size: 12px;
+  color: #7c2d12;
+}
+
+.nowPendingMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: #92400e;
+}

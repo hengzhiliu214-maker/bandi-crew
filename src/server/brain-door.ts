@@ -5,6 +5,10 @@ import { collectEvidence } from "../core/brain-evidence.ts";
 import { DispatchRegistry, dispatchRegistryPath, performDispatch, type DispatchRequest } from "../core/brain-dispatch.ts";
 import type { PreflightInput } from "../core/brain-preflight.ts";
 import { observerSnapshotPath, RunObserver } from "../core/run-observer.ts";
+import {
+  canContinue, GateCardStore, GateService, gateCardsPath, probeLimit, roundLimit, usedProbes,
+} from "../core/gate-card.ts";
+import type { FindingLevel, GateDecision } from "../core/gate-card.ts";
 import type { AgentConfig, ChatMessage } from "../shared/types.ts";
 
 /**
@@ -63,6 +67,31 @@ type SendJson = (res: ServerResponse, status: number, body: unknown) => void;
 export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
   const registry = new DispatchRegistry(dispatchRegistryPath(deps.baseDir));
   const stallReporter = new StallReporter(deps.eventLog);
+  const gateStore = new GateCardStore(gateCardsPath(deps.baseDir));
+  const gateService = new GateService(gateStore);
+
+  /** 到线时**先落盘已由 service 完成**，这里只负责写事件（含剩哪项/证据/要决定什么）。 */
+  const emitGateEvent = (card: import("../core/gate-card.ts").GateCard, reasons: Array<{ code: string; detail: string }>): void => {
+    const openRequired = card.acceptance.items
+      .filter((item) => !card.rounds.at(-1)?.closed.includes(item.id))
+      .map((item) => `${item.id}（${item.evidence}）`);
+    const openFindings = card.findings
+      .filter((finding) => finding.status === "open")
+      .map((finding) => `${finding.id}/${finding.suggestedLevel}`);
+    deps.eventLog.append({
+      kind: "gate.decision_required",
+      occurredAt: new Date().toISOString(),
+      workspaceId: "",
+      conversationId: "",
+      agentId: "",
+      runId: card.acceptance.stage,
+      reasonCode: reasons.map((reason) => reason.code).join(","),
+      source: "runtime",
+      // 摘要放 reasonCode；详细内容由 GET 卡接口读取，避免事件体膨胀。
+    });
+    void openRequired;
+    void openFindings;
+  };
 
   const handle = async (req: IncomingMessage, url: URL, res: ServerResponse, sendJson: SendJson): Promise<boolean> => {
     const { pathname } = url;
@@ -77,7 +106,7 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       }
       const outcome = await performDispatch(body, {
         registry,
-        buildPreflight: async (request) => buildPreflight(deps, request),
+        buildPreflight: async (request) => buildPreflight(deps, request, gateStore),
         dispatch: async (request) => {
           const conversationId = request.conversationId
             ?? deps.createConversation(request.workspaceId, titleFrom(request.content)).id;
@@ -104,7 +133,11 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
         case "ok": {
           const receipt = outcome.receipt;
           // 预检不过 → 422；其余按受理语义返回。绝不把 blocked 写成 200。
-          const status = receipt.status === "blocked" ? 422 : receipt.status === "failed" ? 500 : 200;
+          // 闸门未裁定属于"确定的预检不合格"（422），不是服务端错误（500）。
+          const gateBlocked = receipt.status === "failed" && (receipt.reason ?? "").startsWith("[GATE_");
+          const status = receipt.status === "blocked" || gateBlocked
+            ? 422
+            : receipt.status === "failed" ? 500 : 200;
           sendJson(res, status, { ok: receipt.status !== "blocked" && receipt.status !== "failed", receipt });
           return true;
         }
@@ -115,7 +148,11 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
     //    卡住/恢复的事件转换由服务端定时采样负责（见 startMonitor）。
     //    GET 只读快照，所以关掉看板、只轮询 events 也能收到卡住通知（P0-5）。
     if (pathname === "/api/brain/now" && req.method === "GET") {
-      sendJson(res, 200, deps.observer.snapshot());
+      const snapshot = deps.observer.snapshot();
+      // 待决卡摘要：看板据此提示"哪个阶段卡住了、为什么、还剩多少额度"。
+      // 只读，不触发任何裁定；系统不替人宣布通过。
+      const pendingCards = gateStore.pending().map(describeCard);
+      sendJson(res, 200, { ...snapshot, pendingCards });
       return true;
     }
 
@@ -170,6 +207,92 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       return true;
     }
 
+    // ---------- 终止闸：待裁定卡 ----------
+
+    // 建卡
+    if (pathname === "/api/brain/gate/cards" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      if (body === null || typeof body !== "object") {
+        sendJson(res, 400, { ok: false, message: "请求体必须是合法 JSON 对象" });
+        return true;
+      }
+      const record = body as Record<string, unknown>;
+      const result = gateService.create({
+        stage: String(record.stage ?? ""),
+        baseline: String(record.baseline ?? ""),
+        items: Array.isArray(record.items) ? record.items as never : [],
+        outOfScope: Array.isArray(record.outOfScope) ? record.outOfScope.map(String) : [],
+        ...(typeof record.roundLimit === "number" ? { roundLimit: record.roundLimit } : {}),
+        ...(typeof record.adjacencyProbeLimit === "number" ? { adjacencyProbeLimit: record.adjacencyProbeLimit } : {}),
+      });
+      sendGateResult(res, sendJson, result, 200);
+      return true;
+    }
+
+    // 列卡 / 列待决
+    if (pathname === "/api/brain/gate/cards" && req.method === "GET") {
+      const onlyPending = url.searchParams.get("pending") === "1";
+      const cards = onlyPending ? gateStore.pending() : gateStore.list();
+      sendJson(res, 200, { ok: true, cards: cards.map(describeCard) });
+      return true;
+    }
+
+    // 读卡
+    const cardMatch = pathname.match(/^\/api\/brain\/gate\/cards\/([^/]+)$/);
+    if (cardMatch && req.method === "GET") {
+      const card = gateStore.get(decodeURIComponent(cardMatch[1]!));
+      if (!card) {
+        sendJson(res, 404, { ok: false, message: "卡不存在" });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, card: describeCard(card) });
+      return true;
+    }
+
+    // 登记轮次 / 发现 / 探针 / 签收 / 裁定
+    const actionMatch = pathname.match(/^\/api\/brain\/gate\/cards\/([^/]+)\/(rounds|findings|probes|ack|decisions)$/);
+    if (actionMatch && req.method === "POST") {
+      const stage = decodeURIComponent(actionMatch[1]!);
+      const action = actionMatch[2]!;
+      const body = await readJsonBody(req);
+      if (body === null || typeof body !== "object") {
+        sendJson(res, 400, { ok: false, message: "请求体必须是合法 JSON 对象" });
+        return true;
+      }
+      const record = body as Record<string, unknown>;
+      let result;
+      if (action === "rounds") {
+        result = gateService.recordRound(stage, {
+          candidate: String(record.candidate ?? ""),
+          closed: Array.isArray(record.closed) ? record.closed.map(String) : [],
+          stillFailing: Array.isArray(record.stillFailing) ? record.stillFailing.map(String) : [],
+        });
+      } else if (action === "findings") {
+        result = gateService.recordFinding(stage, {
+          id: String(record.id ?? ""),
+          acceptanceItemId: record.acceptanceItemId === null || record.acceptanceItemId === undefined
+            ? null
+            : String(record.acceptanceItemId),
+          suggestedLevel: String(record.suggestedLevel ?? "P1") as FindingLevel,
+          impact: String(record.impact ?? ""),
+          evidence: String(record.evidence ?? ""),
+        });
+      } else if (action === "probes") {
+        result = gateService.recordProbe(stage, {
+          id: String(record.id ?? ""),
+          purpose: String(record.purpose ?? ""),
+          ...(record.counted !== undefined ? { counted: Boolean(record.counted) } : {}),
+        });
+      } else if (action === "ack") {
+        result = gateService.acknowledge(stage, String(record.by ?? "muse"));
+      } else {
+        result = gateService.decide(stage, record as unknown as GateDecision);
+      }
+      if (result.ok && result.triggered) emitGateEvent(result.card, result.triggered);
+      sendGateResult(res, sendJson, result, 200);
+      return true;
+    }
+
     sendJson(res, 404, { ok: false, message: "未知的大脑正门端点" });
     return true;
   };
@@ -210,10 +333,80 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
   };
 }
 
-/** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 */
-async function buildPreflight(deps: BrainDoorDeps, request: DispatchRequest): Promise<PreflightInput | { error: string }> {
+/** 卡片的对外投影：加上额度余量与续派结论，前端不必自己算。 */
+function describeCard(card: import("../core/gate-card.ts").GateCard) {
+  const gate = canContinue(card);
+  const lastDecision = card.decisions.at(-1);
+  return {
+    cardId: card.cardId,
+    status: card.status,
+    stage: card.acceptance.stage,
+    acceptanceRevision: card.acceptance.revision,
+    baseline: card.acceptance.baseline,
+    requiredItems: card.acceptance.items,
+    outOfScope: card.acceptance.outOfScope,
+    rounds: card.rounds,
+    findings: card.findings,
+    budget: {
+      rounds: { used: card.rounds.length, limit: roundLimit(card) },
+      probes: { used: usedProbes(card), limit: probeLimit(card) },
+    },
+    pending: card.status === "decision_required"
+      ? {
+          triggeredAt: lastDecision?.triggeredAt ?? null,
+          reasons: lastDecision?.reasons ?? [],
+          acknowledgedAt: lastDecision?.acknowledgedAt ?? null,
+          acknowledgedBy: lastDecision?.acknowledgedBy ?? null,
+        }
+      : null,
+    /** 是否允许该阶段下一轮续派（未裁定即 false）。 */
+    canContinue: gate.allowed,
+    ...(gate.allowed ? {} : { blockedReason: { code: gate.reasonCode, message: gate.message } }),
+    recheckScope: card.recheckScope,
+  };
+}
+
+/** 统一返回形态：成功给卡，失败给明确机器码（含额度耗尽）。 */
+function sendGateResult(
+  res: ServerResponse,
+  sendJson: SendJson,
+  result:
+    | { ok: true; card: import("../core/gate-card.ts").GateCard; triggered?: Array<{ code: string; detail: string }> }
+    | { ok: false; reasonCode: string; message: string },
+  successStatus: number,
+): void {
+  if (!result.ok) {
+    // 额度/未裁定一类属于契约冲突，用 409；其余 400。
+    const status = result.reasonCode.includes("EXHAUSTED") || result.reasonCode.includes("GATE") ? 409 : 400;
+    sendJson(res, status, { ok: false, reasonCode: result.reasonCode, message: result.message });
+    return;
+  }
+  sendJson(res, successStatus, {
+    ok: true,
+    card: describeCard(result.card),
+    ...(result.triggered ? { triggered: result.triggered } : {}),
+  });
+}
+
+/** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 *//** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 */
+async function buildPreflight(
+  deps: BrainDoorDeps,
+  request: DispatchRequest,
+  gateStore: GateCardStore,
+): Promise<PreflightInput | { error: string }> {
   const workspace = deps.getWorkspace(request.workspaceId);
   if (!workspace) return { error: "工作区不存在" };
+  // 终止闸：显式关联阶段且该阶段未裁定时，**只拦这一阶段**的续派。
+  // 不关联 stage 的普通派活完全不受影响；在跑任务不会被取消。
+  if (request.stage) {
+    const card = gateStore.get(request.stage);
+    if (card) {
+      const gate = canContinue(card);
+      if (!gate.allowed) {
+        return { error: `[${gate.reasonCode}] ${gate.message}` };
+      }
+    }
+  }
   if (request.conversationId && !deps.hasConversation(request.workspaceId, request.conversationId)) {
     return { error: "会话不存在" };
   }

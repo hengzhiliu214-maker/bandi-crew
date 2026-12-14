@@ -43,11 +43,24 @@ export type NowRow = {
   conversationName?: string;
 };
 
+/** 待裁定卡摘要：看板只显示"哪个阶段卡住了、为什么、还剩多少额度"。 */
+export type NowPendingCard = {
+  stage: string;
+  status: string;
+  triggeredAt: string | null;
+  reasons: string[];
+  rounds: { used: number; limit: number };
+  probes: { used: number; limit: number };
+  acknowledgedAt: string | null;
+};
+
 export type NowSnapshot = {
   generatedAt: string;
   stuckAfterMs: number;
   running: NowRow[];
   recentAbnormal: NowRow[];
+  /** 待决卡。缺省/空数组表示没有需要 Muse 裁定的阶段。 */
+  pendingCards?: NowPendingCard[];
 };
 
 export type NowContextLookup = {
@@ -135,10 +148,43 @@ export function normalizeNowSnapshot(raw: unknown): NowSnapshot | null {
     : DEFAULT_STUCK_AFTER_MS;
   const running = record.running.map(normalizeNowRow).filter((row): row is NowRow => row !== null);
   const recentAbnormal = record.recentAbnormal.map(normalizeNowRow).filter((row): row is NowRow => row !== null);
-  return { generatedAt, stuckAfterMs, running, recentAbnormal };
+  const pendingCards = Array.isArray(record.pendingCards)
+    ? record.pendingCards.map(normalizePendingCard).filter((card): card is NowPendingCard => card !== null)
+    : [];
+  return { generatedAt, stuckAfterMs, running, recentAbnormal, pendingCards };
+}
+
+/** 归一化一张待决卡；缺关键字段返回 null（不猜）。 */
+function normalizePendingCard(raw: unknown): NowPendingCard | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const stage = asNonEmptyString(record.stage);
+  if (!stage) return null;
+  const budget = (record.budget ?? {}) as Record<string, unknown>;
+  const pick = (value: unknown): { used: number; limit: number } => {
+    const bag = (value ?? {}) as Record<string, unknown>;
+    return {
+      used: typeof bag.used === "number" && Number.isFinite(bag.used) ? bag.used : 0,
+      limit: typeof bag.limit === "number" && Number.isFinite(bag.limit) ? bag.limit : 0,
+    };
+  };
+  const pending = (record.pending ?? null) as Record<string, unknown> | null;
+  return {
+    stage,
+    status: asNonEmptyString(record.status) ?? "decision_required",
+    triggeredAt: typeof pending?.triggeredAt === "string" ? pending.triggeredAt : null,
+    reasons: Array.isArray(pending?.reasons)
+      ? (pending!.reasons as Array<{ detail?: unknown } | string>).map((reason) =>
+          typeof reason === "string" ? reason : String(reason?.detail ?? ""))
+      : [],
+    rounds: pick(budget.rounds),
+    probes: pick(budget.probes),
+    acknowledgedAt: typeof pending?.acknowledgedAt === "string" ? pending.acknowledgedAt : null,
+  };
 }
 
 /**
+ * 计算界面实时展示秒数：/**
  * 计算界面实时展示秒数：
  * - 在两次 5 秒轮询之间，活跃行按本地时钟递增，保证员工沉默时数字平滑走动；
  * - 每次 5 秒轮询返回后以服务端快照重新校准；

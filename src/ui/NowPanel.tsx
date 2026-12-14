@@ -62,6 +62,9 @@ export function NowPanelContent(props: NowPanelContentProps) {
         <span>在跑 {running.length}</span>
         <span>近 1 小时异常 {recentAbnormal.length}</span>
         {stuckCount > 0 ? <span className="nowMetaStuck">卡住 {stuckCount}</span> : null}
+        {(snapshot?.pendingCards ?? []).length > 0 ? (
+          <span className="nowMetaPending">待裁定 {(snapshot?.pendingCards ?? []).length}</span>
+        ) : null}
         <span className="nowMetaTime">
           {snapshot ? `更新于 ${formatClockTime(snapshot.generatedAt)} · 每 5 秒轮询` : "每 5 秒轮询"}
         </span>
@@ -88,6 +91,37 @@ export function NowPanelContent(props: NowPanelContentProps) {
           </div>
         ) : (
           <>
+            {(snapshot?.pendingCards ?? []).length > 0 ? (
+              <section className="nowSection" aria-label="待裁定阶段">
+                <div className="nowSectionHead">
+                  <strong>待裁定（{(snapshot?.pendingCards ?? []).length}）</strong>
+                  <span className="nowSectionHint">需 Muse 裁定后才能续派</span>
+                </div>
+                <div className="nowRowList">
+                  {(snapshot?.pendingCards ?? []).map((card) => (
+                    <div className="nowPendingCard" key={card.stage} role="status">
+                      <div className="nowPendingHead">
+                        <strong>{card.stage}</strong>
+                        <span className="nowPendingBadge">{card.acknowledgedAt ? "已签收·待裁定" : "待裁定"}</span>
+                      </div>
+                      {card.reasons.length > 0 ? (
+                        <div className="nowPendingReasons">
+                          {card.reasons.map((reason, index) => (
+                            <span className="nowPendingReason" key={index}>{reason}</span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="nowPendingMeta">
+                        <span>轮次 {card.rounds.used}/{card.rounds.limit}</span>
+                        <span>探针 {card.probes.used}/{card.probes.limit}</span>
+                        {card.triggeredAt ? <span>待决于 {formatClockTime(card.triggeredAt)}</span> : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
             <section className="nowSection" aria-label="在跑任务">
               <div className="nowSectionHead">
                 <strong>在跑任务（{running.length}）</strong>

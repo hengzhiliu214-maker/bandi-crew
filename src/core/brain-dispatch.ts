@@ -19,6 +19,8 @@ export type DispatchRequest = {
   idempotencyKey: string;
   requiredFiles?: string[];
   approvalMode?: "ask" | "full-access";
+  /** 显式关联终止闸阶段：该阶段未裁定时，预检拒派下一轮。 */
+  stage?: string;
 };
 
 export type DispatchReceiptStatus = "accepted" | "blocked" | "dispatched" | "failed";
@@ -175,6 +177,7 @@ export function requestDigestOf(request: DispatchRequest): string {
     content: request.content,
     requiredFiles: [...(request.requiredFiles ?? [])].sort(),
     approvalMode: request.approvalMode ?? "ask",
+    stage: request.stage ?? "",
   };
   // 用 JSON 稳定序列化 + 简单哈希，避免引入额外依赖。
   return simpleHash(JSON.stringify(normalized));
@@ -222,6 +225,11 @@ export function validateDispatchRequest(raw: unknown): { ok: true; request: Disp
     requiredFiles = requiredFilesRaw.map((item) => String(item));
   }
 
+  const stageRaw = record.stage;
+  const stage = stageRaw === undefined || stageRaw === null ? null : asNonEmptyString(stageRaw);
+  if (stageRaw !== undefined && stageRaw !== null && !stage) {
+    return { ok: false, reason: "stage 必须是非空字符串或省略" };
+  }
   const approvalModeRaw = record.approvalMode;
   if (approvalModeRaw !== undefined && approvalModeRaw !== "ask" && approvalModeRaw !== "full-access") {
     return { ok: false, reason: "approvalMode 只能是 ask 或 full-access" };
@@ -237,6 +245,7 @@ export function validateDispatchRequest(raw: unknown): { ok: true; request: Disp
       idempotencyKey,
       ...(requiredFiles.length > 0 ? { requiredFiles } : {}),
       ...(approvalModeRaw !== undefined ? { approvalMode: approvalModeRaw as "ask" | "full-access" } : {}),
+      ...(stage !== null ? { stage } : {}),
     },
   };
 }

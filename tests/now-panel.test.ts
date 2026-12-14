@@ -457,3 +457,56 @@ test("NowPanelContent 渲染: 跨工作区在跑任务 + 卡住红标 + 工具�
   assert.ok(html.includes("54秒"));
   assert.ok(!html.includes("run_alpha_1"), "UI 文本不得暴露内部 runId");
 });
+
+// ---------- 终止闸：待裁定提示 ----------
+
+test("[NP-GATE-1] 待决卡渲染：显示阶段、触发原因、轮次/探针余额", () => {
+  const snapshot = {
+    generatedAt: "2026-12-14T00:00:00.000Z",
+    stuckAfterMs: 300_000,
+    running: [],
+    recentAbnormal: [],
+    pendingCards: [{
+      stage: "stage-synthetic",
+      status: "decision_required",
+      triggeredAt: "2026-12-14T00:00:00.000Z",
+      reasons: ["相邻探针 6/6 已用尽", "轮次 3/3"],
+      rounds: { used: 3, limit: 3 },
+      probes: { used: 6, limit: 6 },
+      acknowledgedAt: null,
+    }],
+  };
+  const html = renderToStaticMarkup(
+    createElement(NowPanelContent, {
+      snapshot: snapshot as never, receivedAtMs: Date.parse(snapshot.generatedAt), nowMs: Date.parse(snapshot.generatedAt),
+      loading: false, refreshing: false, error: null, refreshError: null,
+      lookup: { workspacesById: {}, conversationsByWorkspace: {}, agentsByWorkspace: {}, taskSummaryByRunId: {} }, onManualRefresh: () => {}, onOpenConversation: () => {},
+    }),
+  );
+  assert.match(html, /待裁定/);
+  assert.match(html, /stage-synthetic/);
+  assert.match(html, /相邻探针 6\/6 已用尽/);
+  assert.match(html, /轮次 3\/3/);
+  assert.match(html, /探针 6\/6/);
+});
+
+test("[NP-GATE-2] 无待决卡时不渲染该区块", () => {
+  const snapshot = {
+    generatedAt: "2026-12-14T00:00:00.000Z", stuckAfterMs: 300_000,
+    running: [], recentAbnormal: [], pendingCards: [],
+  };
+  const html = renderToStaticMarkup(
+    createElement(NowPanelContent, {
+      snapshot: snapshot as never, receivedAtMs: Date.parse(snapshot.generatedAt), nowMs: Date.parse(snapshot.generatedAt),
+      loading: false, refreshing: false, error: null, refreshError: null,
+      lookup: { workspacesById: {}, conversationsByWorkspace: {}, agentsByWorkspace: {}, taskSummaryByRunId: {} }, onManualRefresh: () => {}, onOpenConversation: () => {},
+    }),
+  );
+  assert.equal(html.includes("nowPendingCard"), false);
+});
+
+test("[NP-GATE-3] normalizeNowSnapshot 容错：缺 pendingCards 不报错", () => {
+  const snapshot = normalizeNowSnapshot({ running: [], recentAbnormal: [] });
+  assert.ok(snapshot);
+  assert.deepEqual(snapshot!.pendingCards, []);
+});
