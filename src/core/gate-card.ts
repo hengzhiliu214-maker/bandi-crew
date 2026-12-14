@@ -135,6 +135,16 @@ export type GateCard = {
   grantedExtraProbes: number;
   /** 最近一次裁定限定的复验项；空数组表示不限定。 */
   recheckScope: string[];
+  /**
+   * **已裁定的触发水位**：裁定时记下当时已处理的触发原因与其度量值。
+   *
+   * 用途：裁定后某些耗尽事实（如探针 6/6）并不会因为批准复验而消失，
+   * 若每次都重算全部旧条件，登记一次不计费的复验就会立刻把卡打回待决
+   * （P1-1）。记录水位后，只有**超过水位**的新事实才重新触发。
+   */
+  settledTriggers: Record<string, number>;
+  /** 已经发过提醒的 P0 发现 ID：同一 P0 不重复提醒（P1-2）。 */
+  notifiedP0Ids?: string[];
 };
 
 /** 建卡入参：验收线必填，额度可调（默认 3 轮 / 6 探针）。 */
@@ -209,6 +219,7 @@ export class GateCardStore {
       grantedExtraRounds: 0,
       grantedExtraProbes: 0,
       recheckScope: [],
+      settledTriggers: {},
     };
     this.put(card);
     return card;
@@ -266,7 +277,60 @@ export function roundLimit(card: GateCard): number {
  *   - `round_limit_reached`：轮次到上限；
  *   - `no_items_closed_two_rounds`：连续两轮没关闭任何原必过失败项。
  */
+/**
+ * 每条触发原因的**度量值**，用于与已裁定水位比较。
+ *
+ * 只在度量真正推进时才算"新到线"：例如探针耗尽后批准了复验，
+ * 已用数不变则不重新触发（P1-1）。
+ */
+function triggerMetric(card: GateCard, code: GateTriggerCode): number {
+  switch (code) {
+    case "trusted_p0":
+      // 度量 = 已登记的 P0 发现数量：新增一个 P0 才推进一步。
+      return card.findings.filter((finding) => finding.suggestedLevel === "P0").length;
+    case "probe_budget_exhausted":
+      // 同理用已用数：裁定时记下当时的已用探针数，
+      // 之后只有再登记计费探针才会推进（复验不计费，不会推进）。
+      return usedProbes(card);
+    case "round_limit_reached":
+      // 度量用**绝对轮次**：裁定提高上限后交卷，轮次仍会推进，
+      // 因此再次触发的判断不受上限变化影响（P1-1 反向）。
+      return card.rounds.length;
+    case "all_required_passed":
+      return card.rounds.length;
+    case "no_items_closed_two_rounds":
+      return card.rounds.length;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * 计算该卡当前应触发待决的原因。
+ *
+ * 只看事实，不替人判断"该不该继续"。水位过滤：
+ *   - `settledTriggers` 记录裁定时已处理的度量值；
+ *   - 当前度量 **> 水位** 才算新到线（严格大于，避免复验登记重复引爆）；
+ *   - 没有水位记录（首次）视为全部新到线。
+ */
 export function evaluateTriggers(card: GateCard): Array<{ code: GateTriggerCode; detail: string }> {
+  const all = computeTriggerCandidates(card);
+  if (card.status === "closed") return [];
+  return all.filter((reason) => {
+    const settled = card.settledTriggers?.[reason.code];
+    if (settled === undefined) return true;
+    return triggerMetric(card, reason.code) > settled;
+  });
+}
+
+/** 全部触发码（裁定时统一记水位用）。 */
+const TRIGGER_CODES: readonly GateTriggerCode[] = [
+  "trusted_p0", "all_required_passed", "probe_budget_exhausted",
+  "round_limit_reached", "no_items_closed_two_rounds",
+];
+
+/** 不过滤水位的原始候选（裁定时据此记录水位）。 *//** 不过滤水位的原始候选（裁定时据此记录水位）。 */
+function computeTriggerCandidates(card: GateCard): Array<{ code: GateTriggerCode; detail: string }> {
   const reasons: Array<{ code: GateTriggerCode; detail: string }> = [];
   if (card.status === "closed") return reasons;
 
@@ -476,6 +540,14 @@ export class GateService {
       card.grantedExtraProbes += extraProbes;
       card.recheckScope = decision.recheckItems ?? [];
     }
+    // 记录**已裁定的触发水位**：裁定这一刻的**所有**触发度量都视为已处理，
+    // 而不只是当前已触发的那几条。
+    // 例：裁定时还没到轮次上限（度量为 0），若不记水位，之后交卷推进到 1
+    // 就会被当成"新到线"，而实际上那是裁定批准的正常推进。
+    // 记录全部码后，只有度量真正继续推进才重新触发（P1-1）。
+    for (const code of TRIGGER_CODES) {
+      card.settledTriggers[code] = triggerMetric(card, code);
+    }
     pending.decision = decision;
     pending.decidedAt = this.now().toISOString();
     card.status = decision.kind === "close-stage" ? "closed" : "decided";
@@ -488,23 +560,66 @@ export class GateService {
    * 变更之后统一评估：到线则**先把卡落盘、再返回触发原因**
    * （调用方据此写 `gate.decision_required` 事件）。
    */
+  /**
+   * 变更之后统一评估。
+   *
+   * 区分两件事（P1-2）：
+   *   - **当前原因**（`reasons`）：卡此刻为什么仍待决，供看板展示；
+   *   - **本次需通知的变化**（`notify`）：这一次调用是否该写一条新事件。
+   *     同次待决只发一次；补录普通 P1 不发；新增 P0 按**发现 ID** 各发一次。
+   */
   private afterMutation(card: GateCard): GateMutationResult {
     const reasons = evaluateTriggers(card);
     if (reasons.length === 0) {
       this.store.put(card);
       return { ok: true, card };
     }
-    // 同阶段同次待决合并：已在待决且触发集合未变时不重复追加。
-    const last = card.decisions.at(-1);
-    const signature = reasons.map((reason) => reason.code).sort().join(",");
-    const lastSignature = last?.reasons.map((reason) => reason.code).sort().join(",") ?? "";
-    const alreadyPending = card.status === "decision_required" && !last?.decision;
-    if (!alreadyPending || signature !== lastSignature) {
-      card.decisions.push({ triggeredAt: this.now().toISOString(), reasons });
-    }
     card.status = "decision_required";
     card.updatedAt = this.now().toISOString();
+
+    const last = card.decisions.at(-1);
+    const alreadyPending = card.status === "decision_required" && last !== undefined && !last.decision;
+    const isFirstPending = !alreadyPending;
+
+    // 当前应通知的 P0 发现 ID 集合（按发现 ID 逐个提醒）。
+    const p0Ids = card.findings
+      .filter((finding) => finding.status === "open" && finding.suggestedLevel === "P0")
+      .map((finding) => finding.id);
+    const notifiedP0 = new Set(card.notifiedP0Ids ?? []);
+
+    // 非 P0 的触发码签名（不含 trusted_p0，P0 单独按 ID 处理）。
+    const nonP0Signature = reasons
+      .filter((reason) => reason.code !== "trusted_p0")
+      .map((reason) => reason.code)
+      .sort()
+      .join(",");
+    const lastNonP0Signature = last?.reasons
+      .filter((reason) => reason.code !== "trusted_p0")
+      .map((reason) => reason.code)
+      .sort()
+      .join(",") ?? "";
+
+    const newP0Ids = p0Ids.filter((id) => !notifiedP0.has(id));
+    const nonP0Changed = nonP0Signature !== lastNonP0Signature;
+
+    // 是否需要新增一条待决记录（= 是否需要发新事件）。
+    const shouldAppend = isFirstPending || newP0Ids.length > 0 || nonP0Changed;
+
+    if (shouldAppend) {
+      card.decisions.push({ triggeredAt: this.now().toISOString(), reasons });
+      // 已提醒过的 P0 记入水位，避免同一 P0 反复提醒。
+      card.notifiedP0Ids = [...notifiedP0, ...newP0Ids];
+    } else if (last) {
+      // 同在途待决：**更新摘要**（让看板能看到新增项），但不新增事件。
+      last.reasons = reasons;
+    }
+
     this.store.put(card);
-    return { ok: true, card, triggered: reasons };
+    return {
+      ok: true,
+      card,
+      // 只有 shouldAppend 才让调用方写事件。
+      ...(shouldAppend ? { triggered: reasons } : {}),
+    };
   }
 }

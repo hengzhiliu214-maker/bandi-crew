@@ -133,8 +133,12 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
         case "ok": {
           const receipt = outcome.receipt;
           // 预检不过 → 422；其余按受理语义返回。绝不把 blocked 写成 200。
-          // 闸门未裁定属于"确定的预检不合格"（422），不是服务端错误（500）。
-          const gateBlocked = receipt.status === "failed" && (receipt.reason ?? "").startsWith("[GATE_");
+          // 闸门拒绝属于**约定的业务拒绝**（422），不是服务端错误（500）：
+          //   - GATE_*：未裁定或增量用尽；
+          //   - STAGE_CLOSED：阶段已关闭（P1-3：调用方不应按服务故障处理）。
+          const reasonText = receipt.reason ?? "";
+          const gateBlocked = receipt.status === "failed"
+            && (reasonText.startsWith("[GATE_") || reasonText.startsWith("[STAGE_CLOSED]"));
           const status = receipt.status === "blocked" || gateBlocked
             ? 422
             : receipt.status === "failed" ? 500 : 200;

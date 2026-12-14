@@ -318,3 +318,135 @@ test("[G21] 已关闭阶段不再受触发判定影响", () => {
   service.decide(STAGE, { kind: "close-stage" });
   assert.deepEqual(evaluateTriggers(store.get(STAGE)!), []);
 });
+
+test("[G22] P1-1 原路径：6/6 → 只批一轮 → 登记原项复验 → 仍可续派", () => {
+  const { service, store } = newService();
+  baseCard(service, { roundLimit: 3, adjacencyProbeLimit: 6 });
+  for (let index = 1; index <= 6; index += 1) {
+    assert.equal(service.recordProbe(STAGE, { id: `p${index}`, purpose: "probe" }).ok, true);
+  }
+  assert.equal(store.get(STAGE)!.status, "decision_required");
+
+  // Muse 只批 1 轮、**不加探针**、限定复验 A1
+  const decided = service.decide(STAGE, { kind: "approve-increment", extraRounds: 1, extraProbes: 0, recheckItems: ["A1"] });
+  assert.equal(decided.ok, true);
+  assert.equal(store.get(STAGE)!.status, "decided");
+  assert.equal(canContinue(store.get(STAGE)!).allowed, true, "裁定后应可续派");
+
+  // **按规定先登记原项复验**（不计费的 probe）
+  const recheck = service.recordProbe(STAGE, { id: "re-A1", purpose: "复验原项 A1", counted: false });
+  assert.equal(recheck.ok, true);
+
+  const card = store.get(STAGE)!;
+  assert.equal(card.status, "decided", "登记复验不得把卡打回待决");
+  assert.equal(canContinue(card).allowed, true, "仍应允许该轮续派");
+  assert.equal(usedProbes(card), 6, "复验不计入相邻额度");
+  assert.equal(probeLimit(card), 6, "不得靠多给探针绕过");
+});
+
+test("[G23] P1-1 反向：裁定后交卷到新上限才重新触发", () => {
+  const { service, store } = newService();
+  baseCard(service, { roundLimit: 1, adjacencyProbeLimit: 6 });
+  for (let index = 1; index <= 6; index += 1) {
+    service.recordProbe(STAGE, { id: `p${index}`, purpose: "probe" });
+  }
+  service.decide(STAGE, { kind: "approve-increment", extraRounds: 1, extraProbes: 0, recheckItems: ["A1"] });
+  assert.equal(canContinue(store.get(STAGE)!).allowed, true);
+  assert.equal(roundLimit(store.get(STAGE)!), 2, "1 轮基础 + 1 轮增量");
+
+  // 交第一轮：未到新上限（1/2），仍可续派——这是裁定批准的正常推进，
+  // 不得被"裁定前就已耗尽探针"的旧事实重新引爆。
+  service.recordRound(STAGE, { candidate: "c2", closed: [], stillFailing: ["A1", "A2"] });
+  assert.equal(store.get(STAGE)!.status, "decided", "未到上限不得重新到线");
+  assert.equal(canContinue(store.get(STAGE)!).allowed, true);
+
+  // 交第二轮：到新上限（2/2）→ 重新触发
+  service.recordRound(STAGE, { candidate: "c3", closed: [], stillFailing: ["A1", "A2"] });
+  const card = store.get(STAGE)!;
+  assert.equal(card.status, "decision_required", "到新上限必须重新到线");
+  assert.equal(canContinue(card).allowed, false);
+});
+
+test("[G24] P1-1 反向：裁定后新增 P0 仍触发", () => {
+  const { service, store } = newService();
+  baseCard(service, { adjacencyProbeLimit: 6 });
+  for (let index = 1; index <= 6; index += 1) {
+    service.recordProbe(STAGE, { id: `p${index}`, purpose: "probe" });
+  }
+  service.decide(STAGE, { kind: "approve-increment", extraRounds: 1, extraProbes: 0 });
+  assert.equal(store.get(STAGE)!.status, "decided");
+
+  const finding = service.recordFinding(STAGE, { id: "P0-new", suggestedLevel: "P0", impact: "i", evidence: "e" });
+  assert.equal(finding.ok, true);
+  if (!finding.ok) return;
+  assert.equal(finding.card.status, "decision_required", "新增 P0 必须重新到线");
+  assert.ok(finding.triggered?.some((t) => t.code === "trusted_p0"));
+});
+
+test("[G25] P1-1 反向：裁定后第七个计费探针仍被拒", () => {
+  const { service } = newService();
+  baseCard(service, { adjacencyProbeLimit: 6 });
+  for (let index = 1; index <= 6; index += 1) {
+    service.recordProbe(STAGE, { id: `p${index}`, purpose: "probe" });
+  }
+  service.decide(STAGE, { kind: "approve-increment", extraRounds: 1, extraProbes: 0 });
+  const seventh = service.recordProbe(STAGE, { id: "p7", purpose: "第七个计费探针" });
+  assert.equal(seventh.ok, false);
+  if (seventh.ok) return;
+  assert.equal(seventh.reasonCode, "PROBE_BUDGET_EXHAUSTED", "不因裁定而默认获批");
+});
+
+test("[G26] P1-2 原路径：同次待决补录普通 P1 不新增通知", () => {
+  const { service, store } = newService();
+  baseCard(service, { adjacencyProbeLimit: 1 });
+  service.recordProbe(STAGE, { id: "p1", purpose: "用尽" });
+  const before = store.get(STAGE)!.decisions.length;
+  assert.equal(before, 1, "首次到线发一次");
+
+  const p1 = service.recordFinding(STAGE, { id: "F-plain", suggestedLevel: "P1", impact: "i", evidence: "e" });
+  assert.equal(p1.ok, true);
+  if (!p1.ok) return;
+  assert.equal(p1.triggered, undefined, "补录普通 P1 不得触发新通知");
+  assert.equal(store.get(STAGE)!.decisions.length, 1, "账本不得多一条");
+});
+
+test("[G27] P1-2 原路径：连续新增两个不同 P0 各自提醒，摘要列出全部", () => {
+  const { service, store } = newService();
+  baseCard(service, { adjacencyProbeLimit: 1 });
+  service.recordProbe(STAGE, { id: "p1", purpose: "用尽" });
+  assert.equal(store.get(STAGE)!.decisions.length, 1);
+
+  const first = service.recordFinding(STAGE, { id: "P0-one", suggestedLevel: "P0", impact: "i1", evidence: "e1" });
+  assert.equal(first.ok, true);
+  if (!first.ok) return;
+  assert.ok(first.triggered, "第一个 P0 要提醒");
+  assert.equal(store.get(STAGE)!.decisions.length, 2);
+
+  const second = service.recordFinding(STAGE, { id: "P0-two", suggestedLevel: "P0", impact: "i2", evidence: "e2" });
+  assert.equal(second.ok, true);
+  if (!second.ok) return;
+  assert.ok(second.triggered, "第二个 P0 必须单独提醒");
+  assert.equal(store.get(STAGE)!.decisions.length, 3, "两个 P0 各一条通知");
+
+  // 摘要必须同时列出两个 P0，不能只显示第一个
+  const reasons = store.get(STAGE)!.decisions.at(-1)!.reasons;
+  const p0Reason = reasons.find((reason) => reason.code === "trusted_p0");
+  assert.ok(p0Reason, "摘要必须含 trusted_p0");
+  assert.match(p0Reason!.detail, /P0-one/);
+  assert.match(p0Reason!.detail, /P0-two/, "摘要不能只显示第一个 P0");
+});
+
+test("[G28] P1-2 反向：同一 P0 不重复提醒", () => {
+  const { service, store } = newService();
+  baseCard(service, { adjacencyProbeLimit: 1 });
+  service.recordProbe(STAGE, { id: "p1", purpose: "用尽" });
+  service.recordFinding(STAGE, { id: "P0-one", suggestedLevel: "P0", impact: "i", evidence: "e" });
+  const after = store.get(STAGE)!.decisions.length;
+
+  // 再补一个普通 P1，不应重复提醒 P0-one
+  const again = service.recordFinding(STAGE, { id: "F-plain", suggestedLevel: "P1", impact: "i", evidence: "e" });
+  assert.equal(again.ok, true);
+  if (!again.ok) return;
+  assert.equal(again.triggered, undefined);
+  assert.equal(store.get(STAGE)!.decisions.length, after);
+});

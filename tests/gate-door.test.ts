@@ -155,3 +155,38 @@ test("[GD5] 未加入复核循环的 stage（无卡）不拦", async () => {
   assert.equal(outcome.receipt.status, "dispatched");
   assert.equal(dispatchCalls, 1);
 });
+
+test("[GD6] P1-3 已关闭阶段：HTTP 422、零新增运行、原因 STAGE_CLOSED", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-door-d6-"));
+  const store = new GateCardStore(join(dir, "cards.json"));
+  const service = new GateService(store);
+  service.create({ stage: STAGE, baseline: "b", items: [{ id: "A1", statement: "s", evidence: "e" }] });
+  service.recordRound(STAGE, { candidate: "c1", closed: ["A1"], stillFailing: [] });
+  service.decide(STAGE, { kind: "close-stage" });
+  assert.equal(canContinue(store.get(STAGE)!).reasonCode, "STAGE_CLOSED");
+
+  let dispatchCalls = 0;
+  const outcome = await performDispatch(
+    { workspaceId: WS, agentId: AGENT, content: "已关阶段", idempotencyKey: "gd6-new-key", stage: STAGE },
+    {
+      registry: new DispatchRegistry(join(dir, "registry.json")),
+      buildPreflight: async (request) => buildPreflightWithGate(store, request),
+      dispatch: async () => { dispatchCalls += 1; return { runId: "r", conversationId: "c" }; },
+    },
+  );
+  assert.equal(outcome.kind, "ok");
+  if (outcome.kind !== "ok") return;
+  const receipt = outcome.receipt;
+  assert.equal(receipt.runCreated, false, "不得创建运行");
+  assert.equal(dispatchCalls, 0, "不得派活");
+  assert.match(receipt.reason ?? "", /STAGE_CLOSED/);
+
+  // 复刻 brain-door 的状态码映射：STAGE_CLOSED 必须是 422，不是 500。
+  const reasonText = receipt.reason ?? "";
+  const gateBlocked = receipt.status === "failed"
+    && (reasonText.startsWith("[GATE_") || reasonText.startsWith("[STAGE_CLOSED]"));
+  const status = receipt.status === "blocked" || gateBlocked
+    ? 422
+    : receipt.status === "failed" ? 500 : 200;
+  assert.equal(status, 422, "已关闭阶段必须返回 422");
+});
