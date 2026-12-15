@@ -17,6 +17,7 @@ import {
   legacyModelStateOf,
   probeAcpCommands,
   probeAcpModelState,
+  resolveAcpPermission,
   runAcp,
   spawnAcpConnection,
   toModelSnapshot,
@@ -24,6 +25,7 @@ import {
   type AcpConnector,
   type AcpRuntimeDefinition,
 } from "../src/core/acp-runtime.ts";
+import { defaultAcpRunnerRegistry } from "../src/core/acp-runner-registry.ts";
 import { AgentRunCancelledError } from "../src/core/agent-runtime.ts";
 import type { AgentActivityEvent, AgentCommand, AgentModelStateSnapshot } from "../src/shared/types.ts";
 
@@ -1102,8 +1104,8 @@ const variantModels = {
   currentModelId: "gpt-6.1-terra[xhigh]",
   availableModels: [
     { modelId: "gpt-6.1-terra[xhigh]", name: "GPT-6.1 Terra (Extra High)" },
-    { modelId: "gpt-5.6-terra[high]", name: "GPT-5.6 Terra (High)" },
-    { modelId: "gpt-5.6-terra[medium]", name: "GPT-5.6 Terra (Medium)" },
+    { modelId: "gpt-6.3-astra[high]", name: "GPT-6.3 Astra (High)" },
+    { modelId: "gpt-6.3-astra[medium]", name: "GPT-6.3 Astra (Medium)" },
   ],
 };
 
@@ -1129,7 +1131,7 @@ test("probe snapshot uses Codex variant models as the model list", async () => {
   assert.equal(snapshot?.modelApplyPath, "session_model");
   assert.deepEqual(
     snapshot?.choices.map((choice) => choice.value),
-    ["gpt-6.1-terra[xhigh]", "gpt-5.6-terra[high]", "gpt-5.6-terra[medium]"],
+    ["gpt-6.1-terra[xhigh]", "gpt-6.3-astra[high]", "gpt-6.3-astra[medium]"],
   );
   assert.equal(snapshot?.currentValue, undefined, "探测会话不得伪造员工当前变体");
 });
@@ -1144,7 +1146,7 @@ test("variant preference is applied only via session/set_model", async () => {
   });
   const handle = runAcp(
     runOptions({
-      preferredModelId: "gpt-5.6-terra[high]",
+      preferredModelId: "gpt-6.3-astra[high]",
       onSessionConfig: (snapshot: AgentModelStateSnapshot) => { snapshots.push(snapshot); },
       onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
     }),
@@ -1153,12 +1155,12 @@ test("variant preference is applied only via session/set_model", async () => {
   );
   const answer = await handle.result;
   assert.equal(answer, "hello");
-  assert.ok(fake.calls.includes("session/set_model:fake-session:gpt-5.6-terra[high]"), `calls: ${fake.calls.join(", ")}`);
+  assert.ok(fake.calls.includes("session/set_model:fake-session:gpt-6.3-astra[high]"), `calls: ${fake.calls.join(", ")}`);
   assert.ok(!fake.calls.some((call) => call.includes("set_config_option")), "变体路径不得再走 config option 下发");
   const last = snapshots[snapshots.length - 1];
   assert.equal(last?.modelApplyPath, "session_model");
-  assert.equal(last?.currentValue, "gpt-5.6-terra[high]");
-  assert.ok(notices.some((text) => text.includes("模型已切换为 GPT-5.6 Terra (High)")));
+  assert.equal(last?.currentValue, "gpt-6.3-astra[high]");
+  assert.ok(notices.some((text) => text.includes("模型已切换为 GPT-6.3 Astra (High)")));
 });
 
 test("a base model id outside the variant list is reported, never sent anywhere", async () => {
@@ -1186,9 +1188,9 @@ test("variant already in effect is not re-sent", async () => {
   const fake = fakeConnector({
     answerText: "hello",
     sessionConfigOptions: [modelOption()],
-    sessionModels: { ...variantModels, currentModelId: "gpt-5.6-terra[high]" },
+    sessionModels: { ...variantModels, currentModelId: "gpt-6.3-astra[high]" },
   });
-  const handle = runAcp(runOptions({ preferredModelId: "gpt-5.6-terra[high]" }), codexDefinition, fake.connector);
+  const handle = runAcp(runOptions({ preferredModelId: "gpt-6.3-astra[high]" }), codexDefinition, fake.connector);
   await handle.result;
   assert.ok(!fake.calls.some((call) => call.includes("set_model:")));
 });
@@ -1203,7 +1205,7 @@ test("missing setModel support is reported instead of falling back", async () =>
   });
   const handle = runAcp(
     runOptions({
-      preferredModelId: "gpt-5.6-terra[high]",
+      preferredModelId: "gpt-6.3-astra[high]",
       onActivity: (activity: AgentActivityEvent) => { if (activity.type === "process.text") notices.push(activity.text); },
     }),
     codexDefinition,
@@ -1222,7 +1224,7 @@ test("config-option snapshots never clobber a variant snapshot (carry-over)", ()
       runtimeKind: "codex",
       configId: "model",
       choices: variantModels.availableModels.map((entry) => ({ value: entry.modelId, name: entry.name })),
-      currentValue: "gpt-5.6-terra[high]",
+      currentValue: "gpt-6.3-astra[high]",
       currentValueSource: "session",
       modelApplyPath: "session_model",
       updatedAt: new Date().toISOString(),
@@ -1230,10 +1232,10 @@ test("config-option snapshots never clobber a variant snapshot (carry-over)", ()
   });
   const snapshot = toModelSnapshot([modelOption()], options, codexDefinition);
   assert.equal(snapshot?.modelApplyPath, "session_model");
-  assert.equal(snapshot?.currentValue, "gpt-5.6-terra[high]");
+  assert.equal(snapshot?.currentValue, "gpt-6.3-astra[high]");
   assert.deepEqual(
     snapshot?.choices.map((choice) => choice.value),
-    ["gpt-6.1-terra[xhigh]", "gpt-5.6-terra[high]", "gpt-5.6-terra[medium]"],
+    ["gpt-6.1-terra[xhigh]", "gpt-6.3-astra[high]", "gpt-6.3-astra[medium]"],
   );
 });
 
@@ -1690,5 +1692,77 @@ test("runAcp forwards the attachment list into the session prompt", async () => 
     assert.equal(blocks[1]!.mimeType, "image/png");
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("model cutoff filters variants but keeps current evidence, unknowns and persistent", () => {
+  const ids = ["gpt-6-astra[high]", "gpt-5.6-luna[max]", "gpt-6.3-astra[persistent]", "unknown[high]"];
+  const snapshot = toModelSnapshot([modelOption()], runOptions(), codexDefinition, "session", {
+    currentModelId: ids[0], availableModels: ids.map((modelId) => ({ modelId })),
+  });
+  assert.deepEqual(snapshot?.choices.map((c) => c.value), ids.slice(2));
+  assert.equal(snapshot?.currentValue, ids[0]);
+});
+
+test("retired and disabled preferences stop before prompt even with no fresh catalog", async () => {
+  for (const [kind, preferredModelId] of [
+    ["codex", "gpt-5.6-terra[high]"], ["dsh", '["deepseek-official","deepseek-v4-flash"]'],
+    ["codebuddy", "Kimi-K3.1-Pro"], ["codebuddy", "kimi-k3.1-pro-highspeed"],
+    ["workbuddy", "custom-local:deepseek-v4-pro"], ["claude-code", "opus[1m]"],
+  ] as const) {
+    const fake = fakeConnector({ answerText: "wrong" });
+    const handle = runAcp(runOptions({ preferredModelId }), { ...definition, kind }, fake.connector);
+    await assert.rejects(handle.result, /重新选择/);
+    assert.deepEqual(fake.prompts, []);
+  }
+});
+
+test("dsh channel identity, recent releases and undated options are preserved", () => {
+  const ids = ["deepseek-v4-pro", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "deepseek-v4.1-flash", "unknown"]
+    .map((id) => JSON.stringify(["workbuddy-cn", id]));
+  ids.push('["deepseek-account","deepseek-flash"]', '["deepseek-official","deepseek-flash"]');
+  const snapshot = toModelSnapshot([modelOption({ options: ids.map((value) => ({value, name: value})) })],
+    runOptions(), { ...definition, kind: "dsh" });
+  assert.deepEqual(snapshot?.choices.map((c) => c.value), ids.slice(3));
+});
+
+test("a failed switch cannot continue under an excluded default; successful switch can proceed", async () => {
+  for (const failed of [true, false]) {
+    const fake = fakeConnector({ sessionConfigOptions: [modelOption({ currentValue: "kimi-k3.1-pro" })],
+      setConfigOptionError: failed ? new Error("offline") : undefined,
+      setConfigOptionConfigOptions: [modelOption({ currentValue: "model-a" })], answerText: "ok" });
+    const handle = runAcp(runOptions({ preferredModelId: "model-a" }), definition, fake.connector);
+    if (failed) await assert.rejects(handle.result, /重新选择/);
+    else assert.equal(await handle.result, "ok");
+    assert.equal(fake.prompts.length, failed ? 0 : 1);
+  }
+});
+
+test("registered ACP runtimes cancel before prompt and honor ask decisions", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const runners = defaultAcpRunnerRegistry.list();
+  assert.equal(runners.length, 5);
+  for (const { definition: runtime } of runners) {
+    const fake = fakeConnector({ sessionConfigOptions: [modelOption()], setConfigOptionPending: true });
+    const handle = runAcp(runOptions({ preferredModelId: "model-b" }), runtime, fake.connector);
+    await handle.sessionId;
+    handle.process.interrupt();
+    t.mock.timers.tick(CANCEL_GRACE_MS);
+    assert.ok(fake.calls.includes("session/cancel:fake-session"), runtime.kind);
+    await assert.rejects(handle.result, AgentRunCancelledError);
+    assert.deepEqual(fake.prompts, []);
+    for (const decision of ["allow", "reject"] as const) {
+      let asked = 0;
+      const reply = await resolveAcpPermission({
+        sessionId: "synthetic", toolCall: { toolCallId: "fixture", title: "Fixture" },
+        options: [{ optionId: "allow", kind: "allow_once", name: "Allow" },
+                  { optionId: "reject", kind: "reject_once", name: "Reject" }],
+      }, { ...runOptions(), approvalMode: "ask", requestPermission: async () => {
+        asked += 1;
+        return decision;
+      } }, runtime);
+      assert.equal(asked, 1, runtime.kind);
+      assert.deepEqual(reply.outcome, { outcome: "selected", optionId: decision });
+    }
   }
 });

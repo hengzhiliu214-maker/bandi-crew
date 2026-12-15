@@ -74,7 +74,8 @@ export async function readVersionFacts(
   let adapterVersion: string | null = null;
   if (options.runtimeKind) {
     const adapterPath = join(
-      options.projectRoot, "node_modules", "@agentclientprotocol", `${options.runtimeKind}-acp`, "package.json",
+      options.projectRoot, "node_modules", "@agentclientprotocol",
+      options.runtimeKind === "claude-code" ? "claude-agent-acp" : `${options.runtimeKind}-acp`, "package.json",
     );
     adapterVersion = readPackageVersion(adapterPath);
     sources.adapterVersion = adapterVersion === null ? "unavailable" : adapterPath;

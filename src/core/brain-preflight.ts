@@ -1,3 +1,4 @@
+import { modelRejection } from "../shared/model-policy.ts";
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, normalize, resolve, sep } from "node:path";
 
@@ -87,8 +88,11 @@ export function runPreflight(input: PreflightInput): PreflightResult {
 
   // 3) 模型：首选模型必须在当前列表里。列表为空时无法确认 → unknown 也是阻断。
   const preferred = input.model.preferredModelId;
+  const rejection = modelRejection(input.runtime?.kind ?? "", preferred ?? undefined);
   if (!preferred) {
     checks.push({ check: "model", status: "fail", reasonCode: "MODEL_NOT_SELECTED", message: "席位未设定首选模型", observedAt: now });
+  } else if (rejection) {
+    checks.push({ check: "model", status: "fail", reasonCode: "MODEL_RETIRED", message: rejection, observedAt: now });
   } else if (input.model.choices.length === 0) {
     checks.push({ check: "model", status: "unknown", reasonCode: "MODEL_LIST_UNAVAILABLE", message: "当前模型列表不可得，无法确认首选模型", observed: preferred, observedAt: now });
   } else if (!modelChoiceMatches(preferred, input.model.choices)) {
@@ -128,13 +132,9 @@ export function runPreflight(input: PreflightInput): PreflightResult {
  */
 function modelChoiceMatches(preferred: string, choices: readonly string[]): boolean {
   if (choices.includes(preferred)) return true;
-  const bracket = preferred.indexOf("[");
-  const family = bracket >= 0 ? preferred.slice(0, bracket) : preferred;
-  return choices.some((choice) => {
-    const choiceBracket = choice.indexOf("[");
-    const choiceFamily = choiceBracket >= 0 ? choice.slice(0, choiceBracket) : choice;
-    return choiceFamily === family;
-  });
+  // A dsh channel/model tuple and an explicit effort must match exactly.
+  if (preferred.includes("[")) return false;
+  return choices.some((choice) => choice.replace(/\[[a-z0-9_-]+\]$/i, "") === preferred);
 }
 
 function checkRequiredFiles(files: readonly string[], workspacePath: string, now: string): PreflightCheck[] {

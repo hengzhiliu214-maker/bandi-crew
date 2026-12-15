@@ -1,3 +1,4 @@
+import { modelRejection } from "../shared/model-policy.ts";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -1149,7 +1150,9 @@ function initBrainDoor(): void {
       const facts = await readVersionFacts({
         projectRoot: process.cwd(),
         runtimeKind: runtimeKind || undefined,
-        cliCommand: runtimeKind || null,
+        cliCommand: runtimeKind === "workbuddy"
+          ? defaultAcpRunnerRegistry.get("workbuddy")?.resolveProbeCommand() ?? null
+          : runtimeKind === "claude-code" ? null : runtimeKind || null,
       });
       return {
         orbitBuildId: facts.orbitBuildId,
@@ -1227,6 +1230,8 @@ function parseSupervisorConfig(input: { runtime?: unknown; model?: unknown }):
   const preferredModelId = typeof model.preferredModelId === "string"
     ? model.preferredModelId.trim()
     : "";
+  const rejection = modelRejection(runtime, preferredModelId);
+  if (rejection) return { error: rejection };
   if (preferredModelId.length > 512) {
     return { error: "监工模型标识过长。" };
   }
@@ -3003,6 +3008,14 @@ async function handlePutAgents(req: http.IncomingMessage, res: http.ServerRespon
   // 列表不会自动解开拦截——mergeProbedConfigs 保留本地未保存的选择；解开
   // 靠关闭面板不保存、重开后改回已保存偏好，或改选新值（Dot 0094 口径，
   // 详见 agent-model-guard.ts）。
+  for (const config of configs) {
+    if (!config.model || config.runtime !== config.model.runtimeKind) continue;
+    const rejection = modelRejection(config.runtime, config.model.preferredModelId);
+    if (rejection) {
+      sendJson(res, 409, { ok: false, code: "MODEL_RETIRED", message: config.name + "：" + rejection });
+      return;
+    }
+  }
   const staleOverwrite = findStaleSnapshotPreferenceOverwrite(
     configStore.load(workspaceId),
     configs,

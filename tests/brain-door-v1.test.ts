@@ -925,3 +925,26 @@ test("[R-V2-4] 观察记录留存：条数硬上限生效", () => {
   observer.prune();
   assert.ok(observer.size() <= RunObserver.MAX_RECORDS, `记录数 ${observer.size()} 不得超过上限 ${RunObserver.MAX_RECORDS}`);
 });
+
+test("preflight does not substitute a retired model, different dsh provider or different effort", () => {
+  for (const [preferredModelId, choice, code] of [
+    ["gpt-6-astra[high]", "gpt-6-astra[high]", "MODEL_RETIRED"],
+    ["gpt-6.3-astra[high]", "gpt-6.3-astra[max]", "MODEL_MISMATCH"],
+    ['["deepseek-account","deepseek-flash"]', '["deepseek-official","deepseek-flash"]', "MODEL_MISMATCH"],
+  ] as const) {
+    const result = runPreflight(preflightInput({
+      runtime: {kind: preferredModelId.startsWith("[") ? "dsh" : "codex", available:true},
+      model: {preferredModelId, choices:[choice]},
+    }));
+    assert.equal(result.checks.find(c => c.check === "model")?.reasonCode, code);
+  }
+});
+
+test("claude-code version resolves the actual claude-agent-acp package", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orbit-claude-version-"));
+  const mod = join(dir,"node_modules","@agentclientprotocol","claude-agent-acp");
+  mkdirSync(mod, { recursive:true });
+  writeFileSync(join(mod, "package.json"), JSON.stringify({version:"0.117.1"}));
+  const facts = await readVersionFacts({projectRoot:dir, runtimeKind:"claude-code"});
+  assert.equal(facts.adapterVersion, "0.117.1");
+});

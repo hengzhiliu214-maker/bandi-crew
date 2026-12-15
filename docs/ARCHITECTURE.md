@@ -136,12 +136,18 @@ model selection through ACP session config options. The flow is:
    before the prompt is sent. If the preferred model is missing from the
    runtime's list, or the `session/set_config_option` call fails, Orbit posts
    a notice in the conversation and keeps running with the current model; the
-   session is never discarded and the run never fails because of it. Pooled
+   exception is a deliberately retired or disallowed preference/default.
+   Orbit filters those IDs in probe, session and cached lists, rejects their
+   selection on save and stops before sending a prompt rather than remapping.
+   Current-value observations, saved preferences and history are not migrated.
+   The shared policy uses verified pre-2026-09-15 releases, not version
+   comparisons; a provider tuple retains its identity and an explicit Codex
+   effort requires an exact match. Pooled
    connections that are reused without an RPC response fall back to the last
    known snapshot for the same decision.
 
-All three runtimes (claude-code, codex, codebuddy) expose a `model` select
-option today. The settings UI keeps a runtime-level refresh action visible
+The five runtimes (claude-code, codex, codebuddy, dsh, workbuddy) use ACP
+model discovery. Codex uses advertised session model variants when available. The settings UI keeps a runtime-level refresh action visible
 even before the first successful probe, and distinguishes loading, unsupported,
 and failed discovery states so a failed probe can be retried.
 

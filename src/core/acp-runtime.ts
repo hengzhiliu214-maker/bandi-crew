@@ -1,3 +1,4 @@
+import { modelRejection, selectableModels } from "../shared/model-policy.ts";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import { redactStructuredValue } from "./body-redaction.ts";
@@ -511,7 +512,7 @@ export function runAcp(
       flushPendingCommands(activeSessionId);
 
       // 会话建立后、prompt 前：先回调模型快照，再尽力应用员工首选模型
-      // （issue #142）。切换失败只输出过程提示，绝不让运行失败。
+      // （issue #142）。普通切换失败提示；明确停用的模型不得接收任务。
       if (!cancelled && !forcedCancelled) {
         await applyPreferredModel(connection, activeSessionId, options, definition, session.configOptions, session.models);
       }
@@ -1089,10 +1090,10 @@ export function toModelSnapshot(
       agentId: options.agentId,
       runtimeKind: definition.kind,
       configId: modelOption?.id ?? "",
-      choices: legacyModels.availableModels.map((entry) => ({
+      choices: selectableModels(definition.kind, legacyModels.availableModels.map((entry) => ({
         value: entry.modelId,
         name: entry.name ?? entry.modelId,
-      })),
+      }))),
       currentValue: currentValueSource === "session" ? legacyModels.currentModelId : undefined,
       currentValueSource,
       modelApplyPath: "session_model",
@@ -1113,7 +1114,7 @@ export function toModelSnapshot(
     agentId: options.agentId,
     runtimeKind: definition.kind,
     configId: modelOption?.id ?? "",
-    choices: carry ? carry.choices : modelOption ? flattenModelChoices(modelOption.options) : [],
+    choices: selectableModels(definition.kind, carry ? carry.choices : modelOption ? flattenModelChoices(modelOption.options) : []),
     currentValue: carry
       ? carry.currentValue
       : currentValueSource === "session" ? modelOption?.currentValue : undefined,
@@ -1145,7 +1146,7 @@ function modelLabel(snapshot: { choices: AgentModelChoice[] }, value: string): s
 /**
  * 会话建立后、prompt 前应用员工首选模型（issue #142）。模型切换是尽力而为的
  * 过程提示：runtime 不提供模型选项、首选值不在列表或切换失败时都只提示并继续
- * 用当前模型，绝不新建会话、绝不让运行失败。
+ * 用当前模型；明确停用的偏好或实际模型除外。
  *
  * 池复用捷径（hasSession 命中，本次没有响应可读）没有新快照，改用上一次运行
  * 的快照（lastSessionConfig）无条件幂等下发 set_config_option。
@@ -1165,11 +1166,13 @@ async function applyPreferredModel(
   if (snapshot) options.onSessionConfig?.(snapshot);
   let latestConfigOptions = configOptions;
   const preferred = options.preferredModelId?.trim();
+  const rejection = modelRejection(definition.kind, preferred);
+  if (rejection) throw new Error(rejection);
+  const last = options.lastSessionConfig;
+  const previous = last?.runtimeKind === definition.kind && last.agentId === options.agentId ? last : undefined;
+  let active = snapshot?.currentValue ?? previous?.currentValue;
   if (preferred) {
-    const last = options.lastSessionConfig;
-    const reference =
-      snapshot
-      ?? (last && last.runtimeKind === definition.kind && last.agentId === options.agentId ? last : null);
+    const reference = snapshot ?? previous;
     if (reference && reference.modelApplyPath === "session_model" && reference.choices.length > 0) {
       // Codex 变体路径（唯一权威路径）：只经 legacy session/set_model 下发
       // 枚举到的变体 modelId；绝不回退 config option（变体 id 会被适配器
@@ -1192,6 +1195,7 @@ async function applyPreferredModel(
       } else {
         try {
           await connection.setModel({ sessionId, modelId: preferred });
+          active = preferred;
           options.onSessionConfig?.({
             ...reference,
             currentValue: preferred,
@@ -1225,6 +1229,7 @@ async function applyPreferredModel(
           latestConfigOptions = response.configOptions ?? latestConfigOptions;
           const updated = toModelSnapshot(response.configOptions, options, definition);
           if (updated) options.onSessionConfig?.(updated);
+          active = updated?.currentValue ?? active;
           emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(updated ?? reference, preferred)}。`);
         } catch (error) {
           emitModelNotice(
@@ -1235,6 +1240,9 @@ async function applyPreferredModel(
       }
     }
   }
+  // A failed switch must not silently send a prompt under a retired default.
+  const unavailable = modelRejection(definition.kind, active);
+  if (unavailable) throw new Error(unavailable);
   await applyPreferredReasoning(connection, sessionId, options, definition, latestConfigOptions);
 }
 

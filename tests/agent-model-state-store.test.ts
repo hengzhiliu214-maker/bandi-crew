@@ -139,3 +139,22 @@ test("snapshots persist on disk under the workspace directory", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("filter cached model choices without rewriting other seats or their observed values", () => {
+  const root = tempDir();
+  try {
+    const store = new AgentModelStateStore(root);
+    const old = "gpt-6-astra[high]";
+    const state = snapshot({ runtimeKind: "codex", currentValue: old,
+      choices: [old, "gpt-6.3-astra[high]"].map(value => ({value, name: value})) });
+    store.update("ws1", state);
+    const visible = store.get("ws1", state.agentId);
+    assert.equal(visible?.currentValue, old);
+    assert.deepEqual(visible?.choices, state.choices.slice(1));
+    store.update("ws1", snapshot({agentId: "other"}));
+    const file = path.join(root,"workspaces","ws1","agent-model-state.json");
+    assert.deepEqual(JSON.parse(fs.readFileSync(file,"utf8")).states.developer, state);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

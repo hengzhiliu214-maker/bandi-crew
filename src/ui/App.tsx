@@ -1,3 +1,4 @@
+import { modelRejection, selectableModels } from "../shared/model-policy.ts";
 import { CSSProperties, FormEvent, KeyboardEvent, MouseEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdown, LOCAL_PATH_LINK_CLASS } from "./markdown-renderer.ts";
 import { buildGraphLiveSignature, hashAgentLabels } from "./graph-live-signature.ts";
@@ -4522,7 +4523,9 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
   const choices = probeStatus === "ready" ? snapshot?.choices ?? [] : [];
   // 快照可能过期：已保存的首选不在列表中时补成一项显示，保证设置页的当前值
   // 以已保存偏好为准，而不是被过期快照的上次会话值误导（settings-save-guard）。
-  const displayChoices = probeStatus === "ready" ? modelChoicesWithSavedPreference(choices, preferred) : choices;
+  const rejected = modelRejection(config.runtime, preferred);
+  const displayChoices = selectableModels(config.runtime,
+    probeStatus === "ready" ? modelChoicesWithSavedPreference(choices, preferred) : choices);
   const nameOf = (value: string) => displayChoices.find((choice) => choice.value === value)?.name ?? value;
   const preferredMissing = probeStatus === "ready"
     && preferred !== undefined
@@ -4557,6 +4560,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
           {isRefreshing ? "获取中..." : "刷新模型列表"}
         </button>
       </div>
+      {rejected && <div className="modelHint modelHintWarn">{preferred}：{rejected}</div>}
       <div className="modelChoiceList">
         <label className={`modelChoice ${preferred === undefined ? "modelChoiceActive" : ""}`}>
           <input
@@ -4597,7 +4601,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
         <div className="modelHint">该运行时未提供可选模型列表。</div>
       ) : probeStatus === "loading" ? (
         <div className="modelHint">正在获取模型列表...</div>
-      ) : preferredMissing ? (
+      ) : preferredMissing && !rejected ? (
         <div className="modelHint modelHintWarn">首选模型 {nameOf(preferred)} 不在当前列表中（列表可能已过期），上方仍按已保存的首选显示；点击「刷新模型列表」可更新列表。若刷新后仍不可用，下次运行将继续使用当前模型并在对话中提示。</div>
       ) : null}
       {reasoning && reasoning.choices.length > 0 ? (
@@ -4807,6 +4811,7 @@ function SupervisorSettingsPanel({
   const nameOf = (value: string) => choices.find((choice) => choice.value === value)?.name ?? value;
   // 偏好按 runtime 归属：与当前 runtime 不一致即不应用、不展示。
   const preferred = model?.runtimeKind === runtime ? model.preferredModelId?.trim() || undefined : undefined;
+  const rejected = modelRejection(runtime, preferred);
   const reasoningSnapshot = snapshot?.reasoning;
   const reasoningPreferred = model?.runtimeKind === runtime ? model.preferredReasoningValue?.trim() || undefined : undefined;
   const reasoningNameOf = (value: string) => reasoningSnapshot?.choices.find((choice) => choice.value === value)?.name ?? value;
@@ -4887,7 +4892,8 @@ function SupervisorSettingsPanel({
                     : ""}
                 </span>
               </label>
-              {choices.map((choice) => (
+              {rejected && <div className="modelHint modelHintWarn">{preferred}：{rejected}</div>}
+              {selectableModels(runtime, choices).map((choice) => (
                 <label key={choice.value} className={`modelChoice ${preferred === choice.value ? "modelChoiceActive" : ""}`}>
                   <input
                     type="radio"

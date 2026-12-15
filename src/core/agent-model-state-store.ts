@@ -1,3 +1,4 @@
+import { selectableModels } from "../shared/model-policy.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,6 +38,12 @@ export class AgentModelStateStore {
   }
 
   load(workspaceId: string): Record<AgentId, AgentModelStateSnapshot> {
+    const states = this.readStates(workspaceId);
+    for (const state of Object.values(states)) state.choices = selectableModels(state.runtimeKind, state.choices);
+    return states;
+  }
+
+  private readStates(workspaceId: string): Record<AgentId, AgentModelStateSnapshot> {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.statePath(workspaceId), "utf8")) as {
         states?: Record<string, unknown>;
@@ -63,7 +70,7 @@ export class AgentModelStateStore {
   /** 单员工键级更新：读取现有表、替换该键后整体原子写回。
    *  storageKey 用于监工的会话维度隔离（默认即 snapshot.agentId）。 */
   update(workspaceId: string, snapshot: AgentModelStateSnapshot, storageKey: string = snapshot.agentId): void {
-    const states = this.load(workspaceId);
+    const states = this.readStates(workspaceId);
     states[storageKey] = snapshot;
     const filePath = this.statePath(workspaceId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
