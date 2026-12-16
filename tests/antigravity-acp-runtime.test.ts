@@ -89,8 +89,8 @@ test("probe and persistent state use only advertised current choices, never defa
   new AgentModelStateStore(options.cwd).update("ws", state);
   assert.deepEqual(new AgentModelStateStore(options.cwd).get("ws", agentId), JSON.parse(JSON.stringify(state)));
   assert.deepEqual(selectableModels(kind, []), []);
-  assert.deepEqual(selectableModels(kind, ["claude-sonnet-5-5-high", model, "gemini-3.1-pro"]
-    .map((value) => ({ value, name: value }))).map(({ value }) => value), [model, "claude-sonnet-5-5-high"]);
+  assert.deepEqual(selectableModels(kind, ["claude-sonnet-5-5-high", "claude-sonnet-5-5", model, "gemini-3.1-pro", "gemini-pro-orchestrator"]
+    .map((value) => ({ value, name: value }))).map(({ value }) => value), [model, "gemini-pro-orchestrator", "claude-sonnet-5-5"]);
 });
 
 test("authentication error gives manual action without session prompt", async (t) => {

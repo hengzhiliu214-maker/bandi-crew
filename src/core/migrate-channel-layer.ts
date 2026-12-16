@@ -1,8 +1,8 @@
+import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-const BASE_DIR = path.join(os.homedir(), ".orbit");
+const BASE_DIR = resolveOrbitDataRoot();
 
 /**
  * One-time migration: flatten the hardcoded "default/" directory layer

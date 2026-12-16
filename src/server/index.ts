@@ -79,6 +79,7 @@ import { SseHub } from "./sse-hub.ts";
 import { buildWorkspaceWorkAnalysis } from "./workspace-work-analysis.ts";
 import { resolveRevealTarget, revealInFileManager } from "./local-path-reveal.ts";
 import { buildFilePreview, buildRawPreviewHeaders, previewRoots, readRawPreview } from "./local-path-preview.ts";
+import { QuotaCache } from "./quota-cache.ts";
 import { isLoopbackHostHeader } from "./request-host.ts";
 import { createBrainDoor, type BrainDoor } from "./brain-door.ts";
 import { BrainEventLog, brainEventsPath } from "../core/brain-event-log.ts";
@@ -122,12 +123,13 @@ let brainDoor: BrainDoor | null = null;
 const sseHub = new SseHub();
 /** 默认接收人变更的操作登记（Dot 0096 终结屏障）：按会话串行并记录终结状态。 */
 const defaultAgentOperations = new DefaultAgentOperationRegistry();
+const quotaCache = new QuotaCache();
 const workspaceStore = new WorkspaceStore();
 const configStore = new AgentConfigStore();
 const agentModelStateStore = new AgentModelStateStore();
 const workspaceConfigStore = new WorkspaceConfigStore();
 const globalConfigStore = new GlobalConfigStore();
-const attachmentStore = new AttachmentStore(path.join(os.homedir(), ".orbit"));
+const attachmentStore = new AttachmentStore(resolveOrbitDataRoot());
 
 // --- Runtime availability ---
 const PROBE_INTERVAL_MS = Number(process.env.ORBIT_RUNTIME_PROBE_INTERVAL_MS ?? 60000);
@@ -492,7 +494,7 @@ function pushRunningSummaries(): void {
 
 // --- Last-active persistence ---
 type LastActive = { workspaceId: string; conversationId: string };
-const lastActivePath = path.join(os.homedir(), ".orbit", "last-active.json");
+const lastActivePath = path.join(resolveOrbitDataRoot(), "last-active.json");
 
 function loadLastActive(): LastActive | null {
   try {
@@ -1277,6 +1279,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+
+    if (url.pathname === "/api/quotas") {
+      res.setHeader("Cache-Control", "private, no-store");
+      if (req.method !== "GET" || req.headers["x-orbit-panel"] !== "quota"
+        || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      sendJson(res, 200, await quotaCache.snapshot(url.searchParams.get("refresh") === "1"));
+      return;
+    }
 
     // SSE
     if (req.method === "GET" && url.pathname === "/events") {
@@ -2560,6 +2573,8 @@ async function startServerWithRecovery(): Promise<void> {
     if (!isAddressInUseError(error)) {
       throw error;
     }
+    // A launchd job must never take over a port owned by another instance.
+    if (process.env.ORBIT_STRICT_PORT === "1") process.exit(1);
     const recovered = await recoverOccupiedPort();
     if (recovered) {
       await wait(START_RETRY_DELAY_MS);

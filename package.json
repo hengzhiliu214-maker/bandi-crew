@@ -61,7 +61,8 @@
     "react-dom": "^19.2.6",
     "systeminformation": "^5.31.7",
     "tdesign-icons-react": "^0.6.6",
-    "tdesign-react": "^1.18.1"
+    "tdesign-react": "^1.18.1",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@types/node": "^25.9.1",

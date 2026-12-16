@@ -1,3 +1,4 @@
+import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import os from "node:os";
@@ -14,7 +15,7 @@ export class ConversationStore {
   private readonly baseDir: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = baseDir ?? path.join(os.homedir(), ".orbit");
+    this.baseDir = baseDir ?? resolveOrbitDataRoot();
   }
 
   list(workspaceId: string): Conversation[] {

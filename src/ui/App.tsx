@@ -20,6 +20,7 @@ import { translateDeleteFailure, parseDeleteErrorMessage } from "./delete-flow.t
 import { appendTransientProcessActivity, collapseToolExecutions, type ProcessToolActivity, type ProcessToolExecution } from "../shared/process-activity.ts";
 import { WorkAnalysisPanel } from "./WorkAnalysisPanel.tsx";
 import { GraphPanel } from "./GraphPanel.tsx";
+import { QuotaPanel } from "./QuotaPanel.tsx";
 import { NowPanel } from "./NowPanel.tsx";
 import { extractTaskSummaryFromMessages, resolveRightPanelTab, type RightPanelTab } from "./now-panel-model.ts";
 import { FilePreviewPanel } from "./FilePreviewPanel.tsx";
@@ -2330,6 +2331,15 @@ export function App() {
             >
               指令链
             </button>
+            <button
+              type="button"
+              className={`graphToggleBtn${graphPanelVisible && rightPanelTab === "quota" ? " active" : ""}`}
+              onClick={() => toggleRightPanelTab("quota")}
+              title="额度看板"
+              aria-pressed={graphPanelVisible && rightPanelTab === "quota"}
+            >
+              额度
+            </button>
             {sessionDataIssue ? <span className="sessionDataMark" title="会话状态数据存在未知区间或统计已降级，详见指令链面板的『会话状态』页签">会话数据含未知区间</span> : null}
             <Avatar.Group size="28px" max={4}>
               {state.agents.map((agent) => <Avatar key={agent.id} style={{ backgroundColor: agentColor(agent.id) }}>{agent.label.slice(0, 1)}</Avatar>)}
@@ -2722,7 +2732,7 @@ export function App() {
       {graphPanelVisible && activeView === "conversation" ? (
         <aside
           className={`graphPanel${isCompactViewport ? " overlay" : ""}`}
-          aria-label={rightPanelTab === "now" ? "现在看板" : "指令链工作树"}
+          aria-label={rightPanelTab === "quota" ? "额度看板" : rightPanelTab === "now" ? "现在看板" : "指令链工作树"}
         >
           <header className="rightPanelHeader">
             <div className="rightPanelTabs" role="tablist" aria-label="右侧面板页签">
@@ -2744,6 +2754,15 @@ export function App() {
               >
                 指令链
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === "quota"}
+                className={`rightPanelTabBtn${rightPanelTab === "quota" ? " active" : ""}`}
+                onClick={() => setRightPanelTab("quota")}
+              >
+                额度
+              </button>
             </div>
             <button
               type="button"
@@ -2755,7 +2774,7 @@ export function App() {
               ×
             </button>
           </header>
-          {rightPanelTab === "now" ? (
+          {rightPanelTab === "quota" ? <QuotaPanel /> : rightPanelTab === "now" ? (
             <NowPanel
               workspaces={workspaces}
               conversationsByWorkspace={conversationsByWorkspace}

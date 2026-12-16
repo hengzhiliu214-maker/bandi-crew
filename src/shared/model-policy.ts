@@ -25,13 +25,17 @@ function modelKey(raw: string): string {
   return id.trim().toLowerCase().replace(/^custom-local:/, "").replace(/\[[a-z0-9_-]+\]$/, "");
 }
 
+// agy 1.5.31 configOptions.model; legacy model-effort pairs are not select IDs.
+const currentAgyModels = new Set([
+  "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen",
+  "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon",
+  "claude-opus-5-5", "claude-sonnet-5-5",
+]);
+
 export function modelRejection(runtime: string, value?: string): string | undefined {
   if (!value) return;
-  // Current Gemini 4 and partner Claude 5.5 lines. This never creates IDs or effort variants:
-  // the session still has to offer exactly the selected value.
-  if (runtime === "antigravity" && !/^claude-(?:opus|sonnet)-5-5(?:-(?:low|medium|high|max))?$/i.test(value.trim())
-    && !/^gemini-4-(?:neon|carbon|hydrogen|argon)(?:-(?:low|medium|high|xhigh|max|none))?$/i.test(value.trim())) {
-    return "Antigravity 仅保留当前 Gemini 4 和 Claude 5.5 系列，请刷新并选择会话提供的模型。";
+  if (runtime === "antigravity" && !currentAgyModels.has(value.trim())) {
+    return "请选择 Antigravity 当前会话提供的 Gemini 4、Orchestrator 或 Claude 5.5 模型。";
   }
   const key = modelKey(value);
   if (retired.has(key)) return "该模型已从可选列表移除（早于 2026-09-15），请重新选择模型并保存。";

@@ -1,3 +1,4 @@
+import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,7 +23,7 @@ export class GlobalConfigStore {
   private readonly configPath: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = baseDir ?? path.join(os.homedir(), ".orbit");
+    this.baseDir = baseDir ?? resolveOrbitDataRoot();
     this.configPath = path.join(this.baseDir, "global-config.json");
   }
 

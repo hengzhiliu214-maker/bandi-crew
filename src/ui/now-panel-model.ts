@@ -9,10 +9,10 @@ import type { ChatMessage } from "../shared/types.ts";
  *   实际为审批 ID），完全以 `/api/brain/now` 为单一事实源。
  */
 
-export type RightPanelTab = "graph" | "now";
+export type RightPanelTab = "graph" | "now" | "quota";
 
 export function resolveRightPanelTab(stored: string | null): RightPanelTab {
-  return stored === "now" ? "now" : "graph";
+  return stored === "now" || stored === "quota" ? stored : "graph";
 }
 
 export type NowRunLifecycle = "queued" | "running" | "cancelling" | "terminal";

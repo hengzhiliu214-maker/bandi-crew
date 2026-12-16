@@ -1,3 +1,4 @@
+import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import { selectableModels } from "../shared/model-policy.ts";
 import fs from "node:fs";
 import os from "node:os";
@@ -34,7 +35,7 @@ export class AgentModelStateStore {
   private readonly baseDir: string;
 
   constructor(baseDir?: string) {
-    this.baseDir = baseDir ?? path.join(os.homedir(), ".orbit");
+    this.baseDir = baseDir ?? resolveOrbitDataRoot();
   }
 
   load(workspaceId: string): Record<AgentId, AgentModelStateSnapshot> {

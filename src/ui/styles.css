@@ -8478,3 +8478,50 @@ button:active:not(:disabled) {
   font-size: 11px;
   color: #92400e;
 }
+
+/* Remaining quotas: separate ledgers, no combined balance. */
+.quotaPanel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--bg-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.quotaHeader, .quotaEmpty { padding: 10px 14px; color: var(--text-secondary); font-size: 12px; }
+.quotaHeader button { color: var(--accent); background: none; border: none; padding: 4px; font-weight: 600; }
+.quotaHeader button:disabled { color: var(--text-muted); }
+.quotaCards { display: grid; gap: 10px; padding: 0 12px 14px; }
+.quotaCard {
+  padding: 13px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
+}
+.quotaCard h3, .quotaCard h4 { margin: 0; font-size: 14px; font-weight: 650; }
+.quotaCard h4 { color: var(--text-secondary); font-size: 12px; }
+.quotaLine { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.quotaStamp, .quotaReset { font-size: 11.5px; color: var(--text-secondary); }
+.quotaStamp.warning { color: var(--warning); }
+.quotaWindow, .quotaWallet, .quotaGroup { margin-top: 10px; }
+.quotaWindow .quotaLine { font-size: 12px; }
+.quotaWindow .quotaReset { margin-right: auto; }
+.quotaWindow strong { color: var(--accent); font-size: 13px; }
+.quotaWindow progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  appearance: none;
+  background: var(--bg-sidebar);
+  border: 0;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  margin-top: 5px;
+  accent-color: var(--accent);
+}
+.quotaWindow progress::-webkit-progress-bar { background: var(--bg-sidebar); }
+.quotaWindow progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-full); }
+.quotaWindow progress::-moz-progress-bar { background: var(--accent); }
+.quotaWallet + .quotaWallet, .quotaGroup + .quotaGroup { padding-top: 10px; border-top: 1px solid var(--border-light); }
+.quotaNumber, .quotaWallet strong { display: block; font-size: 18px; margin: 4px 0; }

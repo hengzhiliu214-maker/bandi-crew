@@ -164,13 +164,50 @@ initiates login or stores credentials. The CLI is resolved from
 loopback HTTP(S) proxies are inherited.
 
 Settings use advertised ACP selects only: `model`, `thought_level` and
-`mode`. The current-line filter keeps Gemini 4 first and partner Claude
-5.5 only where offered. Probe choices never stand in for session values.
+`mode`. The current-line filter keeps Gemini 4 first, plus the three Orchestrator
+choices and Claude 5.5 only where offered (agy 1.5.31). Probe choices never stand in for session values.
 A pinned model must be confirmed before sending a prompt. Ask mode
 permits Default and Plan, and resets an inherited automatic mode to the
 advertised Default before a prompt. CLI-local permission rules still apply.
 The shared runner handles tool decisions, cancellation and resume/load.
 Existing workspace presets and stored employee configurations are not migrated.
+
+### macOS login session
+
+When SSH cannot see the CLI login, use launchd in the same user's active
+Aqua domain. Build first, keep the original home for the official CLIs,
+and point Orbit's stores at a separate absolute data root. An isolated run:
+
+```sh
+node scripts/macos-launch-agent.mjs start candidate 54786 "$HOME/orbit-candidate-data"
+node scripts/macos-launch-agent.mjs status candidate
+node scripts/macos-launch-agent.mjs stop candidate
+```
+
+For a planned cutover **only after stopping the previous launcher**,
+run from a stable build directory:
+`node scripts/macos-launch-agent.mjs install service 4317 "$HOME/.orbit"`.
+This installs a login plist in `~/Library/LaunchAgents` and starts it.
+Reverse with `node scripts/macos-launch-agent.mjs uninstall service`
+from the same directory, then restore the previous launcher.
+`start` is temporary; `install` persists at login. `stop` unloads the job;
+`uninstall` additionally removes its plist. No passwords or proxy secrets
+are stored in the plist. Strict port mode never evicts an existing listener.
+No GUI session means no Aqua job. A locked or expired login may still
+require interaction through the official CLI.
+
+### Quota panel
+
+The right panel lazily queries `GET /api/quotas` with `X-Orbit-Panel: quota`.
+Only loopback hosts and same-origin browser requests are accepted. The
+backend projects normalized numeric fields and fixed labels, never raw
+responses, identity fields or upstream error text. The Codex app-server
+returns a weekly window; agy supplies per-group fractions. Tencent uses
+one shared credits card; the two DeepSeek authentication paths stay separate.
+DSH references are read locally for fixed-origin requests, without redirects
+or credential refresh. The in-memory cache merges concurrent requests,
+keeps the last successful observation on failure and backs off to 15 min.
+It is empty after restart; no sample means no number.
 
 ## Routing Rules
 

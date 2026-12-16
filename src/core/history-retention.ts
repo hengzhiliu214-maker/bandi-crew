@@ -1,3 +1,4 @@
+import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -39,7 +40,7 @@ export function parsePositiveIntEnv(name: string, fallback: number): number {
 }
 
 export function cleanupHistory(options: HistoryRetentionOptions = {}): HistoryRetentionResult {
-  const baseDir = options.baseDir ?? path.join(os.homedir(), ".orbit");
+  const baseDir = options.baseDir ?? resolveOrbitDataRoot();
   const now = options.now ?? new Date();
   const activeKeys = new Set((options.activeConversations ?? []).map((ref) => conversationKey(ref.workspaceId, ref.conversationId)));
   const result: HistoryRetentionResult = {
