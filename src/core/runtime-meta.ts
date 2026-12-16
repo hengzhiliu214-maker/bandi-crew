@@ -3,12 +3,13 @@ import type { AgentRuntimeKind } from "../shared/types.ts";
 /** Preference order whenever a runtime is picked implicitly (supervisor seeding,
  * preset fallback pools, settings-page defaults). Codex is the default first pick;
  * claude-code remains selectable but is never the implicit default. */
-export const AGENT_RUNTIME_PRIORITY: readonly AgentRuntimeKind[] = ["codex", "codebuddy", "dsh", "workbuddy", "claude-code"];
+export const AGENT_RUNTIME_PRIORITY: readonly AgentRuntimeKind[] = ["codex", "codebuddy", "dsh", "workbuddy", "antigravity", "claude-code"];
 
 /** Map AgentRuntimeKind to the executable used by its transport. */
 export function runtimeKindToCliKey(runtime: string): string {
   if (runtime === "claude-code") return "claude-agent-acp";
   if (runtime === "codex") return "codex-acp";
+  if (runtime === "antigravity") return "agy";
   return runtime;
 }
 
@@ -39,6 +40,12 @@ export function runtimeMeta(runtime: string): RuntimeMeta {
       return {
         label: "DeepSeek Harness",
         installUrl: "https://github.com/deepseek-ai/deepseek-harness",
+        installCommand: "",
+      };
+    case "antigravity":
+      return {
+        label: "Antigravity",
+        installUrl: "https://antigravity.google/docs/cli/acp/",
         installCommand: "",
       };
     case "workbuddy":

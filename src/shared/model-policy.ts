@@ -27,6 +27,12 @@ function modelKey(raw: string): string {
 
 export function modelRejection(runtime: string, value?: string): string | undefined {
   if (!value) return;
+  // Current Gemini 4 and partner Claude 5.5 lines. This never creates IDs or effort variants:
+  // the session still has to offer exactly the selected value.
+  if (runtime === "antigravity" && !/^claude-(?:opus|sonnet)-5-5(?:-(?:low|medium|high|max))?$/i.test(value.trim())
+    && !/^gemini-4-(?:neon|carbon|hydrogen|argon)(?:-(?:low|medium|high|xhigh|max|none))?$/i.test(value.trim())) {
+    return "Antigravity 仅保留当前 Gemini 4 和 Claude 5.5 系列，请刷新并选择会话提供的模型。";
+  }
   const key = modelKey(value);
   if (retired.has(key)) return "该模型已从可选列表移除（早于 2026-09-15），请重新选择模型并保存。";
   if (runtime === "codebuddy" && /^kimi-k3\.1-pro(?:-highspeed)?$/.test(key)) {
@@ -38,5 +44,9 @@ export function modelRejection(runtime: string, value?: string): string | undefi
 }
 
 export function selectableModels(runtime: string, choices: AgentModelChoice[]): AgentModelChoice[] {
-  return choices.filter(({ value }) => !modelRejection(runtime, value));
+  const filtered = choices.filter(({ value }) => !modelRejection(runtime, value));
+  if (runtime === "antigravity") {
+    filtered.sort((a, b) => Number(/^gemini-/i.test(b.value)) - Number(/^gemini-/i.test(a.value)));
+  }
+  return filtered;
 }

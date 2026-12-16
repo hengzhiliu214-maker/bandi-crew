@@ -80,12 +80,11 @@ export type PendingPermission = AgentPermissionRequest & {
   expiresAt: string;
 };
 
-export type AgentRuntimeKind = "claude-code" | "codex" | "codebuddy" | "dsh" | "workbuddy";
-
-export const AGENT_RUNTIME_KINDS: readonly AgentRuntimeKind[] = ["claude-code", "codex", "codebuddy", "dsh", "workbuddy"];
+export const AGENT_RUNTIME_KINDS = ["claude-code", "codex", "codebuddy", "dsh", "workbuddy", "antigravity"] as const;
+export type AgentRuntimeKind = typeof AGENT_RUNTIME_KINDS[number];
 
 export function isAgentRuntimeKind(value: unknown): value is AgentRuntimeKind {
-  return value === "claude-code" || value === "codex" || value === "codebuddy" || value === "dsh" || value === "workbuddy";
+  return AGENT_RUNTIME_KINDS.some((kind) => kind === value);
 }
 
 export type ChannelWatchTriggers = {
@@ -116,6 +115,7 @@ export type AgentModelPreference = {
   preferredModelId?: string;
   /** 思考强度偏好：runtime 会话配置项（如 thought_level）里的 value ID，原样保存、不做跨 runtime 转换。缺省为跟随运行时默认。 */
   preferredReasoningValue?: string;
+  preferredMode?: string;
   runtimeKind: AgentRuntimeKind;
 };
 
@@ -160,6 +160,7 @@ export type AgentProfile = {
   preferredModelId?: string;
   /** 已按 runtime 匹配门控的首选思考强度；运行开始时在模型之后惰性应用。 */
   preferredReasoningValue?: string;
+  preferredMode?: string;
   internal?: boolean;
 };
 
@@ -200,6 +201,8 @@ export type AgentModelStateSnapshot = {
   currentValueSource?: "probe" | "session";
   /** 思考强度快照（仅已核实提供该配置项的 runtime 附带）。 */
   reasoning?: AgentReasoningStateSnapshot;
+  /** Separate ACP mode selector; never interpreted as reasoning effort. */
+  mode?: AgentReasoningStateSnapshot;
   /**
    * 模型下发路径。缺省（undefined）为 config_option：经 session config 的
    * model 选项下发；"session_model" 表示 choices 是带思考强度的变体

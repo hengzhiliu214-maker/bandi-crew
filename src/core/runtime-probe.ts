@@ -67,6 +67,20 @@ export async function probeAllRuntimes(): Promise<RuntimeProbeResult[]> {
 async function probeAcpRunner(registration: AcpRunnerRegistration): Promise<RuntimeProbeResult> {
   const checkedAt = new Date().toISOString();
   const resolved = registration.resolveProbeCommand();
+  if (registration.probeHelp) {
+    const runtime = registration.availabilityKey;
+    const file = path.isAbsolute(resolved) ? resolved : (await resolveCommand(resolved)).path;
+    if (!file) return { runtime, available: false, path: null, error: "CLI not found", checkedAt };
+    try {
+      const { stdout, stderr } = await execFileAsync(file, registration.probeHelp.args, { timeout: TIMEOUT_MS, windowsHide: true });
+      if (!registration.probeHelp.expected.test(stdout + stderr)) {
+        return { runtime, available: false, path: null, error: "CLI has no ACP command", checkedAt };
+      }
+      return { runtime, available: true, path: file, checkedAt };
+    } catch {
+      return { runtime, available: false, path: null, error: "ACP CLI check failed", checkedAt };
+    }
+  }
   if (path.isAbsolute(resolved)) {
     return fs.existsSync(resolved)
       ? { runtime: registration.availabilityKey, available: true, path: resolved, checkedAt }

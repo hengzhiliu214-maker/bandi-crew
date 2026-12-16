@@ -342,6 +342,10 @@ export class ConversationContext {
         INTERNAL_SUPERVISOR_ID,
         config.model?.runtimeKind === config.runtime ? config.model?.preferredModelId : undefined,
       );
+      this.agents.updatePreferredMode(
+        INTERNAL_SUPERVISOR_ID,
+        config.model?.runtimeKind === config.runtime ? config.model?.preferredMode : undefined,
+      );
       this.agents.updatePreferredReasoning(
         INTERNAL_SUPERVISOR_ID,
         config.model?.runtimeKind === config.runtime ? config.model?.preferredReasoningValue : undefined,

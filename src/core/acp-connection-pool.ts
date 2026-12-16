@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import type { InitializeResponse, SessionNotification } from "@agentclientprotocol/sdk";
+import type { InitializeResponse, SessionConfigOption, SessionNotification } from "@agentclientprotocol/sdk";
 
 import type {
   AcpConnection,
@@ -17,6 +17,9 @@ type Entry = {
   connection: AcpReusableConnection;
   initialized?: Promise<InitializeResponse>;
   sessions: Set<string>;
+  // For mode-aware runners a workspace-level snapshot cannot stand in for
+  // the actual mode and model of a pooled conversation.
+  configs?: Map<string, SessionConfigOption[]>;
   leased: boolean;
   lastUsedAt: number;
   timer?: NodeJS.Timeout;
@@ -74,6 +77,7 @@ export class AcpConnectionPool {
         key,
         connection: this.factory(definition, options, onSessionUpdate),
         sessions: new Set(),
+        configs: definition.sessionOptions ? new Map() : undefined,
         generation: ++this.nextGeneration,
         leased: false,
         lastUsedAt: this.now(),
@@ -86,7 +90,13 @@ export class AcpConnectionPool {
       entry.timer = undefined;
     }
     entry.leased = true;
-    entry.connection.rebind(options, onSessionUpdate);
+    const configs = entry.configs;
+    entry.connection.rebind(options, configs ? (notification) => {
+      if (notification.update.sessionUpdate === "config_option_update") {
+        configs.set(notification.sessionId, notification.update.configOptions);
+      }
+      onSessionUpdate(notification);
+    } : onSessionUpdate);
     return this.createLease(entry);
   }
 
@@ -140,23 +150,31 @@ export class AcpConnectionPool {
       },
       newSession: async (request) => {
         const created = await entry.connection.newSession(request);
+        if (created.configOptions) entry.configs?.set(created.sessionId, created.configOptions);
         entry.sessions.add(created.sessionId);
         sessionGenerations.set(created.sessionId, entry.generation);
         return created;
       },
       loadSession: async (request) => {
         const loaded = await entry.connection.loadSession(request);
+        if (loaded.configOptions) entry.configs?.set(request.sessionId, loaded.configOptions);
         entry.sessions.add(request.sessionId);
         sessionGenerations.set(request.sessionId, entry.generation);
         return loaded;
       },
       resumeSession: async (request) => {
         const resumed = await entry.connection.resumeSession(request);
+        if (resumed.configOptions) entry.configs?.set(request.sessionId, resumed.configOptions);
         entry.sessions.add(request.sessionId);
         sessionGenerations.set(request.sessionId, entry.generation);
         return resumed;
       },
-      setConfigOption: (request) => entry.connection.setConfigOption(request),
+      sessionOptionsFor: (sessionId) => entry.configs?.get(sessionId),
+      setConfigOption: async (request) => {
+        const result = await entry.connection.setConfigOption(request);
+        if (result.configOptions) entry.configs?.set(request.sessionId, result.configOptions);
+        return result;
+      },
       // 可选能力按底层连接的实际实现转发：底层没有 setModel 时包装层也
       // 不得凭空造出（调用方以缺席判定「不支持变体下发」）。
       ...(entry.connection.setModel

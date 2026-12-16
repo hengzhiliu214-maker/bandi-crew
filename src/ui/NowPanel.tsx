@@ -191,15 +191,17 @@ function NowRunningRowCard(props: {
   const workspaceLabel = resolveWorkspaceLabel(row, lookup);
   const summary = resolveTaskSummary(row, lookup);
   const phaseBadge = resolvePhaseBadge(row);
+  // A pending tool stays open while the user decides or cancellation settles.
+  const executingTool = row.toolRunning && phaseBadge.tone === "tool";
   const liveElapsed = computeLiveSeconds(row.elapsedSeconds, receivedAtMs, nowMs, true);
   const liveIdle = computeLiveSeconds(row.idleSeconds, receivedAtMs, nowMs, true);
   const canNavigate = Boolean(row.workspaceId && row.conversationId);
 
   return (
-    <article className={`nowCard${row.stuck ? " stuck" : ""}${row.toolRunning ? " toolRunning" : ""}`}>
+    <article className={`nowCard${row.stuck ? " stuck" : ""}${executingTool ? " toolRunning" : ""}`}>
       <div className="nowCardHead">
         <span
-          className={`nowStatusDot${row.stuck ? " stuck" : row.toolRunning ? " tool" : ` tone-${phaseBadge.tone}`}`}
+          className={`nowStatusDot${row.stuck ? " stuck" : executingTool ? " tool" : ` tone-${phaseBadge.tone}`}`}
           aria-hidden="true"
         />
         <strong className="nowSeatName" title={seatLabel}>{seatLabel}</strong>
@@ -213,7 +215,7 @@ function NowRunningRowCard(props: {
               卡住
             </span>
           ) : null}
-          {row.toolRunning ? (
+          {executingTool ? (
             <span className="nowToolBadge active" title="当前有工具正在执行，长工具不计为卡住">
               工具进行中
             </span>
@@ -242,8 +244,8 @@ function NowRunningRowCard(props: {
         </div>
         <div className="nowMetricItem">
           <dt>工具状态</dt>
-          <dd className={row.toolRunning ? "nowMetricToolActive" : "nowMetricMuted"}>
-            {row.toolRunning ? "进行中" : "空闲"}
+          <dd className={executingTool ? "nowMetricToolActive" : "nowMetricMuted"}>
+            {executingTool ? "进行中" : row.toolRunning ? phaseBadge.label : "空闲"}
           </dd>
         </div>
       </dl>

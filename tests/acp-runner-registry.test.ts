@@ -10,7 +10,7 @@ import {
 test("default ACP runner registry is the single source for all built-in runtimes", () => {
   assert.deepEqual(
     defaultAcpRunnerRegistry.list().map((registration) => registration.kind),
-    ["claude-code", "codex", "codebuddy", "dsh", "workbuddy"],
+    ["claude-code", "codex", "codebuddy", "dsh", "workbuddy", "antigravity"],
   );
   assert.equal(defaultAcpRunnerRegistry.runtimeMap().get("codex")?.kind, "codex");
   assert.equal(defaultAcpRunnerRegistry.runtimeMap().get("dsh")?.kind, "dsh");

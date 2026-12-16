@@ -4503,6 +4503,28 @@ function AgentManagerPanel({
   );
 }
 
+function ModePicker({ snapshot, value, onChange }: {
+  snapshot?: AgentModelStateSnapshot;
+  value?: string;
+  onChange: (value?: string) => void;
+}) {
+  const mode = snapshot?.mode;
+  if (!mode?.choices.length && !value) return null;
+  const current = mode?.choices.find((item) => item.value === mode.currentValue)?.name;
+  return (
+    <label className="modelHint">
+      运行模式
+      <select value={value ?? ""} onChange={(event) => onChange(event.target.value || undefined)}>
+        <option value="">跟随会话{current ? `（当前：${current}）` : ""}</option>
+        {value && !mode?.choices.some((item) => item.value === value)
+          && <option disabled value={value}>{value}（待确认）</option>}
+        {mode?.choices.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
+      </select>
+      <span>逐次审批时仅支持 Default 或 Plan。</span>
+    </label>
+  );
+}
+
 /**
  * 员工模型选择区（issue #142）：列出 runtime 上报的模型单选列表，保存为员工
  * 偏好。偏好只在该员工下次运行开始时应用；探测失败或 runtime 不支持时保留状态和重试入口。
@@ -4539,19 +4561,14 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
   const reasoningMissing = reasoning !== undefined
     && reasoningPreferred !== undefined
     && !reasoning.choices.some((choice) => choice.value === reasoningPreferred);
-  const setReasoningPreference = (value: string | undefined) => {
-    if (!preferred && !value) {
-      onChange({ model: undefined });
-      return;
-    }
-    onChange({
-      model: {
-        ...(preferred ? { preferredModelId: preferred } : {}),
-        ...(value ? { preferredReasoningValue: value } : {}),
-        runtimeKind: config.runtime,
-      },
-    });
+  const preferredMode = config.model?.runtimeKind === config.runtime ? config.model.preferredMode : undefined;
+  const changePreference = (patch: Partial<AgentModelPreference>) => {
+    const values = { preferredModelId: preferred, preferredReasoningValue: reasoningPreferred, preferredMode, ...patch };
+    const next = values.preferredModelId || values.preferredReasoningValue || values.preferredMode
+      ? { ...values, runtimeKind: config.runtime } : undefined;
+    onChange({ model: next });
   };
+  const setEffort = (value?: string) => changePreference({ preferredReasoningValue: value });
   return (
     <div className="modelField fieldFullWidth">
       <div className="modelFieldHeader">
@@ -4567,9 +4584,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
             type="radio"
             name={`model-${config.id}`}
             checked={preferred === undefined}
-            onChange={() => onChange(reasoningPreferred
-              ? { model: { preferredReasoningValue: reasoningPreferred, runtimeKind: config.runtime } }
-              : { model: undefined })}
+            onChange={() => changePreference({ preferredModelId: undefined })}
           />
           <span>跟随运行时默认{probeStatus === "ready" && snapshot?.currentValueSource === "session" && snapshot.currentValue ? `（当前：${nameOf(snapshot.currentValue)}）` : ""}</span>
         </label>
@@ -4579,13 +4594,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
               type="radio"
               name={`model-${config.id}`}
               checked={preferred === choice.value}
-              onChange={() => onChange({
-                model: {
-                  preferredModelId: choice.value,
-                  ...(reasoningPreferred ? { preferredReasoningValue: reasoningPreferred } : {}),
-                  runtimeKind: config.runtime,
-                },
-              })}
+              onChange={() => changePreference({ preferredModelId: choice.value })}
             />
             <span>
               {choice.name}
@@ -4602,8 +4611,9 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
       ) : probeStatus === "loading" ? (
         <div className="modelHint">正在获取模型列表...</div>
       ) : preferredMissing && !rejected ? (
-        <div className="modelHint modelHintWarn">首选模型 {nameOf(preferred)} 不在当前列表中（列表可能已过期），上方仍按已保存的首选显示；点击「刷新模型列表」可更新列表。若刷新后仍不可用，下次运行将继续使用当前模型并在对话中提示。</div>
+        <div className="modelHint modelHintWarn">首选模型 {nameOf(preferred)} 不在当前列表中（列表可能已过期），上方仍按已保存的首选显示；点击「刷新模型列表」可更新列表。{config.runtime === "antigravity" ? "若无法确认首选模型，将停止发送任务。" : "若刷新后仍不可用，下次运行将继续使用当前模型并在对话中提示。"}</div>
       ) : null}
+      <ModePicker snapshot={snapshot} value={preferredMode} onChange={(preferredMode) => changePreference({ preferredMode })} />
       {reasoning && reasoning.choices.length > 0 ? (
         <>
           <div className="modelFieldHeader">
@@ -4615,7 +4625,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
                 type="radio"
                 name={`reasoning-${config.id}`}
                 checked={reasoningPreferred === undefined}
-                onChange={() => setReasoningPreference(undefined)}
+                onChange={() => setEffort(undefined)}
               />
               <span>跟随运行时默认{reasoning.currentValueSource === "session" && reasoning.currentValue ? `（当前：${reasoningNameOf(reasoning.currentValue)}）` : ""}</span>
             </label>
@@ -4625,7 +4635,7 @@ function AgentModelField({ config, snapshot, probe, onChange, onRefreshModels, i
                   type="radio"
                   name={`reasoning-${config.id}`}
                   checked={reasoningPreferred === choice.value}
-                  onChange={() => setReasoningPreference(choice.value)}
+                  onChange={() => setEffort(choice.value)}
                 />
                 <span>
                   {choice.name}
@@ -4818,17 +4828,14 @@ function SupervisorSettingsPanel({
   const reasoningMissing = reasoningSnapshot !== undefined
     && reasoningPreferred !== undefined
     && !reasoningSnapshot.choices.some((choice) => choice.value === reasoningPreferred);
-  const setReasoningPreference = (value: string | undefined) => {
-    if (!preferred && !value) {
-      setModel(undefined);
-      return;
-    }
-    setModel({
-      ...(preferred ? { preferredModelId: preferred } : {}),
-      ...(value ? { preferredReasoningValue: value } : {}),
-      runtimeKind: runtime,
-    });
+  const preferredMode = model?.runtimeKind === runtime ? model.preferredMode : undefined;
+  const changePreference = (patch: Partial<AgentModelPreference>) => {
+    const values = { preferredModelId: preferred, preferredReasoningValue: reasoningPreferred, preferredMode, ...patch };
+    const next = values.preferredModelId || values.preferredReasoningValue || values.preferredMode
+      ? { ...values, runtimeKind: runtime } : undefined;
+    setModel(next);
   };
+  const setEffort = (value?: string) => changePreference({ preferredReasoningValue: value });
   const unavailable = new Set(
     availability.filter((item) => !item.available).map((item) => runtimeKindToCliKey(item.runtime)),
   );
@@ -4881,9 +4888,7 @@ function SupervisorSettingsPanel({
                   type="radio"
                   name="supervisor-model"
                   checked={preferred === undefined}
-                  onChange={() => setModel(reasoningPreferred
-                    ? { preferredReasoningValue: reasoningPreferred, runtimeKind: runtime }
-                    : undefined)}
+                  onChange={() => changePreference({ preferredModelId: undefined })}
                 />
                 <span>
                   跟随运行时默认
@@ -4899,11 +4904,7 @@ function SupervisorSettingsPanel({
                     type="radio"
                     name="supervisor-model"
                     checked={preferred === choice.value}
-                    onChange={() => setModel({
-                    preferredModelId: choice.value,
-                    ...(reasoningPreferred ? { preferredReasoningValue: reasoningPreferred } : {}),
-                    runtimeKind: runtime,
-                  })}
+                    onChange={() => changePreference({ preferredModelId: choice.value })}
                   />
                   <span>
                     {choice.name}
@@ -4920,6 +4921,7 @@ function SupervisorSettingsPanel({
             ) : probeStatus === "loading" ? (
               <div className="modelHint">正在获取模型列表...</div>
             ) : null}
+            <ModePicker snapshot={snapshot} value={preferredMode} onChange={(preferredMode) => changePreference({ preferredMode })} />
             {reasoningSnapshot && reasoningSnapshot.choices.length > 0 ? (
               <>
                 <div className="modelFieldHeader">
@@ -4931,7 +4933,7 @@ function SupervisorSettingsPanel({
                       type="radio"
                       name="supervisor-reasoning"
                       checked={reasoningPreferred === undefined}
-                      onChange={() => setReasoningPreference(undefined)}
+                      onChange={() => setEffort(undefined)}
                     />
                     <span>跟随运行时默认{reasoningSnapshot.currentValueSource === "session" && reasoningSnapshot.currentValue ? `（当前：${reasoningNameOf(reasoningSnapshot.currentValue)}）` : ""}</span>
                   </label>
@@ -4941,7 +4943,7 @@ function SupervisorSettingsPanel({
                         type="radio"
                         name="supervisor-reasoning"
                         checked={reasoningPreferred === choice.value}
-                        onChange={() => setReasoningPreference(choice.value)}
+                        onChange={() => setEffort(choice.value)}
                       />
                       <span>
                         {choice.name}
@@ -5235,19 +5237,7 @@ function RuntimeBadge({ runtime }: { runtime: AgentState["runtime"] }) {
 }
 
 function runtimeLabel(runtime: AgentState["runtime"]): string {
-  if (runtime === "workbuddy") {
-    return "WorkBuddy";
-  }
-  if (runtime === "dsh") {
-    return "DeepSeek Harness";
-  }
-  if (runtime === "codebuddy") {
-    return "CodeBuddy";
-  }
-  if (runtime === "codex") {
-    return "Codex";
-  }
-  return "Claude Code";
+  return runtime === "codex" ? "Codex" : runtimeMeta(runtime).label;
 }
 
 function findMentionDraft(value: string, cursorIndex: number): { start: number; end: number; query: string } | null {

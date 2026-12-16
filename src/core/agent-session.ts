@@ -257,6 +257,7 @@ export type AgentSessionOptions = {
   interactionTimeoutMs?: number;
   preferredModelId?: string;
   preferredReasoningValue?: string;
+  preferredMode?: string;
   modelState?: AgentModelStateBridge;
 };
 
@@ -307,18 +308,24 @@ export class AgentSession {
   /** 首选模型可在会话运行期间更新（issue #153），下一次运行开始时生效。 */
   private preferredModelId?: string;
   private preferredReasoningValue?: string;
+  private preferredMode?: string;
   /** 斜杠命令缓存（issue #160）：只存内存，命令属于活的后端会话，不落盘。 */
   private sessionCommands: SessionCommands | null = null;
 
   constructor(private readonly options: AgentSessionOptions) {
     this.preferredModelId = options.preferredModelId;
     this.preferredReasoningValue = options.preferredReasoningValue;
+    this.preferredMode = options.preferredMode;
   }
 
   /**
-   * 更新首选模型。只改内存中的偏好，不重启会话、不中断当前运行：
+   * 更新首选模式或模型。只改内存中的偏好，不重启会话、不中断当前运行：
    * 偏好在每次运行开始时惰性应用，因此新值从下一次运行开始生效。
    */
+  setPreferredMode(value?: string): void {
+    this.preferredMode = value?.trim() || undefined;
+  }
+
   setPreferredModelId(preferredModelId?: string): void {
     this.preferredModelId = preferredModelId?.trim() || undefined;
   }
@@ -888,6 +895,7 @@ export class AgentSession {
       // 读可变字段而非 options，使运行期更新的偏好在下一次运行生效（issue #153）。
       preferredModelId: this.preferredModelId,
       preferredReasoningValue: this.preferredReasoningValue,
+      preferredMode: this.preferredMode,
       lastSessionConfig: this.options.modelState?.load(this.id),
       onSessionConfig: (snapshot) => {
         // 原职责不变：更新席位级快照（供下次运行惰性应用）。

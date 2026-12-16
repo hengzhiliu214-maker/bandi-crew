@@ -17,15 +17,16 @@ test("probeRuntime returns not available for nonexistent command", async () => {
   assert.ok(result.error, "should have error message");
 });
 
-test("probeAllRuntimes returns results for all five runtimes", async () => {
+test("probeAllRuntimes returns results for all six runtimes", async () => {
   const results = await probeAllRuntimes();
-  assert.equal(results.length, 5);
+  assert.equal(results.length, 6);
   const names = results.map((r) => r.runtime);
   assert.ok(names.includes("claude-agent-acp"));
   assert.ok(names.includes("codex-acp"));
   assert.ok(names.includes("codebuddy"));
   assert.ok(names.includes("dsh"));
   assert.ok(names.includes("workbuddy"));
+  assert.ok(names.includes("agy"));
   for (const result of results) {
     assert.equal(typeof result.available, "boolean");
     if (result.available) {

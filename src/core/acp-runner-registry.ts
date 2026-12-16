@@ -23,6 +23,7 @@ import {
   resolveWorkBuddyCliPath,
   workbuddyRuntime,
 } from "./workbuddy-acp-runtime.ts";
+import { ANTIGRAVITY_ACP, antigravityRuntime, resolveAgy } from "./antigravity-acp-runtime.ts";
 import type { AcpRuntimeDefinition } from "./acp-runtime.ts";
 
 export type AcpRunnerRegistration = {
@@ -30,6 +31,7 @@ export type AcpRunnerRegistration = {
   availabilityKey: string;
   definition: AcpRuntimeDefinition;
   runtime: AgentRuntime;
+  probeHelp?: { args: string[]; expected: RegExp };
   resolveProbeCommand: (env?: NodeJS.ProcessEnv) => string;
 };
 
@@ -100,6 +102,14 @@ export const defaultAcpRunnerRegistry = new AcpRunnerRegistry([
     definition: WORKBUDDY_ACP,
     runtime: workbuddyRuntime,
     resolveProbeCommand: () => resolveWorkBuddyCliPath(),
+  },
+  {
+    kind: "antigravity",
+    availabilityKey: "agy",
+    definition: ANTIGRAVITY_ACP,
+    runtime: antigravityRuntime,
+    resolveProbeCommand: resolveAgy,
+    probeHelp: { args: ["acp", "--help"], expected: /\bagy acp\b/i },
   },
 ]);
 

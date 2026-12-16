@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type AgentConfig, type AgentId, type AgentRuntimeKind, type AgentTeamTemplate } from "../shared/types.ts";
+import { AGENT_RUNTIME_KINDS, type AgentConfig, type AgentId, type AgentRuntimeKind, type AgentTeamTemplate } from "../shared/types.ts";
 
 export type { AgentConfig };
 
-const VALID_RUNTIMES = new Set<AgentRuntimeKind>(["claude-code", "codex", "codebuddy", "dsh", "workbuddy"]);
+const VALID_RUNTIMES = new Set<AgentRuntimeKind>(AGENT_RUNTIME_KINDS);
 const RESERVED_IDS = new Set(["all", "user", "supervisor"]);
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const NAME_PATTERN = /^[^\s@:]+$/u;
@@ -92,6 +92,10 @@ export function validateAgentConfigs(configs: AgentConfig[]): string[] {
           } else if (model.preferredModelId.length > 128) {
             errors.push(`Agent "${configId}" model.preferredModelId must be at most 128 characters.`);
           }
+        }
+        if (model.preferredMode !== undefined && (model.runtimeKind !== "antigravity"
+          || typeof model.preferredMode !== "string" || !model.preferredMode.trim() || model.preferredMode.length > 128)) {
+          errors.push(`Agent "${configId}" model.preferredMode is invalid.`);
         }
         if (model.preferredReasoningValue !== undefined) {
           if (typeof model.preferredReasoningValue !== "string" || !model.preferredReasoningValue.trim()) {

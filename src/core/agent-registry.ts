@@ -37,6 +37,7 @@ export class AgentRegistry {
       conversationId: this.conversationId,
       workspaceId: this.workspaceId,
       ...(profile.preferredModelId ? { preferredModelId: profile.preferredModelId } : {}),
+      ...(profile.preferredMode ? { preferredMode: profile.preferredMode } : {}),
       ...(profile.preferredReasoningValue ? { preferredReasoningValue: profile.preferredReasoningValue } : {}),
       ...(this.modelState ? { modelState: this.modelState } : {}),
     }));
@@ -132,6 +133,15 @@ export class AgentRegistry {
     });
     session.setPreferredReasoningValue(trimmed);
     return true;
+  }
+
+  updatePreferredMode(agentId: AgentId, value?: string): void {
+    const session = this.sessions.get(agentId);
+    if (!session) return;
+    const preferredMode = value?.trim() || undefined;
+    this.profilesById = this.profilesById.map((profile) =>
+      profile.id === agentId ? { ...profile, preferredMode } : profile);
+    session.setPreferredMode(preferredMode);
   }
 
   /** 当前注册员工的 profile（含运行期更新后的偏好）。 */

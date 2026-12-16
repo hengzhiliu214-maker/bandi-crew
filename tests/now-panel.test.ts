@@ -510,3 +510,27 @@ test("[NP-GATE-3] normalizeNowSnapshot 容错：缺 pendingCards 不报错", () 
   assert.ok(snapshot);
   assert.deepEqual(snapshot!.pendingCards, []);
 });
+
+test("Antigravity pending tool must not obscure approval, input or cancellation", () => {
+  const row: NowRow = {
+    workspaceId: "ws", conversationId: "conv", agentId: "google", agentLabel: "Antigravity",
+    model: "gemini-4-neon", runId: "run", lifecycle: "running", phase: "waiting_approval",
+    elapsedSeconds: 1, idleSeconds: 1, stuck: false, toolRunning: true,
+  };
+  for (const [lifecycle, phase, label] of [
+    ["running", "waiting_approval", "等待审批"],
+    ["running", "waiting_input", "等待输入"],
+    ["cancelling", "tool", "取消中"],
+  ] as const) {
+    const html = renderToStaticMarkup(createElement(NowPanelContent, {
+      snapshot: { generatedAt: new Date().toISOString(), stuckAfterMs: 300000,
+        running: [{ ...row, lifecycle, phase }], recentAbnormal: [] },
+      receivedAtMs: 1, nowMs: 1, loading: false, refreshing: false, error: null, refreshError: null,
+      lookup: { workspacesById: {}, conversationsByWorkspace: {}, agentsByWorkspace: {}, taskSummaryByRunId: {} },
+      onManualRefresh: () => {}, onOpenConversation: () => {},
+    }));
+    assert.ok(html.includes("Antigravity") && html.includes("gemini-4-neon"));
+    assert.ok(html.includes(label), label);
+    assert.doesNotMatch(html, /工具进行中/);
+  }
+});

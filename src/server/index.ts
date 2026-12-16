@@ -288,6 +288,9 @@ async function executeModelProbes(
           currentValue: hasSessionValue ? previous.currentValue : undefined,
           currentValueSource: hasSessionValue ? "session" as const : "probe" as const,
           ...(reasoning ? { reasoning } : {}),
+          ...(hasSessionValue && previous.mode && previous.mode.configId === snapshot.mode?.configId
+            ? { mode: { ...snapshot.mode, currentValue: previous.mode.currentValue, currentValueSource: "session" as const } }
+            : {}),
           ...(keepVariant
             ? { choices: previous.choices, configId: previous.configId, modelApplyPath: "session_model" as const }
             : {}),
@@ -1099,18 +1102,6 @@ initActiveContext();
  * 依赖全部取自既有事实源：workspaceStore / conversationStore / agentConfigStore /
  * runtimeAvailability / agentModelStateStore。新增能力不复制这些状态。
  */
-/** AgentRuntimeKind → runtime probe 的键（runner 标识）。 */
-function runtimeProbeKey(kind: string): string {
-  switch (kind) {
-    case "claude-code": return "claude-agent-acp";
-    case "codex": return "codex-acp";
-    case "codebuddy": return "codebuddy";
-    case "dsh": return "dsh";
-    case "workbuddy": return "workbuddy";
-    default: return kind;
-  }
-}
-
 function initBrainDoor(): void {
   brainDoor = createBrainDoor({
     baseDir: resolveOrbitDataRoot(),
@@ -1122,14 +1113,17 @@ function initBrainDoor(): void {
     listAgents: (workspaceId) => configStore.load(workspaceId),
     modelFacts: (workspaceId, agentId) => {
       const snapshot = agentModelStateStore.get(workspaceId, agentId);
-      const choices = Array.isArray(snapshot?.choices)
+      const configured = configStore.load(workspaceId).find((agent) => agent.id === agentId);
+      const probeStatus = configured && modelProbeStates.get(workspaceId)?.get(configured.runtime)?.status;
+      const stale = configured?.runtime === "antigravity" && (probeStatus === "error" || probeStatus === "unsupported");
+      const choices = !stale && snapshot?.runtimeKind === configured?.runtime && Array.isArray(snapshot?.choices)
         ? snapshot!.choices.map((choice) => String((choice as { value?: unknown }).value ?? choice))
         : [];
       // 首选模型读**配置**里的 preferredModelId（AgentConfig，issue #142），
       // 这是"这一席位应当用哪个模型"的权威值。会话快照只说明上次跑过什么，
       // 不能替代配置意图。
-      const configured = configStore.load(workspaceId).find((agent) => agent.id === agentId);
-      const configuredModel = configured?.model?.preferredModelId;
+      const configuredModel = configured?.model?.runtimeKind === configured?.runtime
+        ? configured?.model?.preferredModelId : undefined;
       // **配置意图**：只有显式配置过才算。未配置就是 null，绝不用列表首项或
       // 上次会话值代填——那会让"未配置"绕过预检的 MODEL_NOT_SELECTED（P0-2）。
       // 配置意图与观测值（上次用过什么、有哪些可选）是三件事，互不代写。
@@ -1141,7 +1135,7 @@ function initBrainDoor(): void {
     runtimeAvailable: (kind) => {
       // runtimeAvailability 以 runner 标识为键（如 codex-acp），
       // 而席位配置里是 AgentRuntimeKind（如 codex）。两者不同名，需显式映射。
-      const probe = runtimeAvailability.get(kind) ?? runtimeAvailability.get(runtimeProbeKey(kind));
+      const probe = runtimeAvailability.get(kind) ?? runtimeAvailability.get(runtimeKindToCliKey(kind));
       return probe?.available === true;
     },
     versions: async (runtimeKind) => {
@@ -1150,8 +1144,8 @@ function initBrainDoor(): void {
       const facts = await readVersionFacts({
         projectRoot: process.cwd(),
         runtimeKind: runtimeKind || undefined,
-        cliCommand: runtimeKind === "workbuddy"
-          ? defaultAcpRunnerRegistry.get("workbuddy")?.resolveProbeCommand() ?? null
+        cliCommand: runtimeKind === "workbuddy" || runtimeKind === "antigravity"
+          ? defaultAcpRunnerRegistry.get(runtimeKind)?.resolveProbeCommand() ?? null
           : runtimeKind === "claude-code" ? null : runtimeKind || null,
       });
       return {
@@ -1206,14 +1200,14 @@ runAttachmentDraftCleanup();
 function parseSupervisorConfig(input: { runtime?: unknown; model?: unknown }):
   { config: SupervisorConfig } | { error: string } {
   if (!isAgentRuntimeKind(input.runtime)) {
-    return { error: "监工运行时必须是 claude-code、codex、codebuddy、dsh 或 workbuddy。" };
+    return { error: "监工运行时必须是 claude-code、codex、codebuddy、dsh、workbuddy 或 antigravity。" };
   }
   const runtime = input.runtime;
   if (input.model === undefined || input.model === null) return { config: { runtime } };
   if (typeof input.model !== "object" || Array.isArray(input.model)) {
     return { error: "监工模型配置格式不正确。" };
   }
-  const model = input.model as { preferredModelId?: unknown; preferredReasoningValue?: unknown; runtimeKind?: unknown };
+  const model = input.model as { preferredModelId?: unknown; preferredReasoningValue?: unknown; preferredMode?: unknown; runtimeKind?: unknown };
   if (model.runtimeKind !== undefined && !isAgentRuntimeKind(model.runtimeKind)) {
     return { error: "监工模型配置格式不正确。" };
   }
@@ -1241,12 +1235,16 @@ function parseSupervisorConfig(input: { runtime?: unknown; model?: unknown }):
   if (preferredReasoningValue.length > 512) {
     return { error: "监工思考强度标识过长。" };
   }
-  if (!preferredModelId && !preferredReasoningValue) return { config: { runtime } };
+  if (model.preferredMode !== undefined && (runtime !== "antigravity" || typeof model.preferredMode !== "string"
+    || !model.preferredMode.trim() || model.preferredMode.length > 128)) return { error: "无效的监工运行模式。" };
+  const preferredMode = model.preferredMode?.trim();
+  if (!preferredModelId && !preferredReasoningValue && !preferredMode) return { config: { runtime } };
   return {
     config: {
       runtime,
       model: {
         ...(preferredModelId ? { preferredModelId } : {}),
+        ...(preferredMode ? { preferredMode } : {}),
         ...(preferredReasoningValue ? { preferredReasoningValue } : {}),
         runtimeKind: isAgentRuntimeKind(model.runtimeKind) ? model.runtimeKind : runtime,
       },
@@ -3024,7 +3022,7 @@ async function handlePutAgents(req: http.IncomingMessage, res: http.ServerRespon
   if (staleOverwrite) {
     sendJson(res, 409, {
       ok: false,
-      message: `员工「${staleOverwrite.agentName}」的${staleOverwrite.field === "model" ? "模型" : "思考强度"}偏好已拒绝保存：提交的值与一份较早的会话记录相同，可能来自过期的模型列表，保存会覆盖较新的偏好。解开方法：关闭设置面板且不要保存，重新打开设置面板后直接保存（重新打开时当前选中项即已保存的偏好，未保存的更改会丢失）；或改选一个不等于该旧记录值的新偏好。注意：点「刷新模型列表」只会更新可选列表，不会自动把已修改的选择改回已保存偏好。本拦截只针对这一种过期值覆盖（特定签名），并非通用的并发保存保护。`,
+      message: `员工「${staleOverwrite.agentName}」的${staleOverwrite.field === "model" ? "模型" : staleOverwrite.field === "mode" ? "运行模式" : "思考强度"}偏好已拒绝保存：提交的值与一份较早的会话记录相同，可能来自过期的模型列表，保存会覆盖较新的偏好。解开方法：关闭设置面板且不要保存，重新打开设置面板后直接保存（重新打开时当前选中项即已保存的偏好，未保存的更改会丢失）；或改选一个不等于该旧记录值的新偏好。注意：点「刷新模型列表」只会更新可选列表，不会自动把已修改的选择改回已保存偏好。本拦截只针对这一种过期值覆盖（特定签名），并非通用的并发保存保护。`,
     });
     return;
   }

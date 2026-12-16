@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { AgentId, AgentModelStateSnapshot } from "../shared/types.ts";
+import { isAgentRuntimeKind, type AgentId, type AgentModelStateSnapshot } from "../shared/types.ts";
 import { INTERNAL_SUPERVISOR_ID } from "./agent-profiles.ts";
 
 /**
@@ -101,6 +101,7 @@ function isAgentModelStateSnapshot(storageKey: string, value: unknown): value is
   ))) return false;
   if (snapshot.currentValueSource !== undefined && snapshot.currentValueSource !== "probe" && snapshot.currentValueSource !== "session") return false;
   if (snapshot.modelApplyPath !== undefined && snapshot.modelApplyPath !== "config_option" && snapshot.modelApplyPath !== "session_model") return false;
+  if (snapshot.mode !== undefined && !isAgentReasoningStateSnapshot(snapshot.mode)) return false;
   if (snapshot.reasoning !== undefined && !isAgentReasoningStateSnapshot(snapshot.reasoning)) return false;
   return snapshot.currentValue === undefined || typeof snapshot.currentValue === "string";
 }
@@ -119,8 +120,4 @@ function isAgentReasoningStateSnapshot(value: unknown): boolean {
   ))) return false;
   if (reasoning.currentValueSource !== undefined && reasoning.currentValueSource !== "probe" && reasoning.currentValueSource !== "session") return false;
   return reasoning.currentValue === undefined || typeof reasoning.currentValue === "string";
-}
-
-function isAgentRuntimeKind(value: unknown): value is AgentModelStateSnapshot["runtimeKind"] {
-  return value === "claude-code" || value === "codex" || value === "codebuddy" || value === "dsh" || value === "workbuddy";
 }

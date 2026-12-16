@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentId, AgentProfile, AgentRuntimeKind, SupervisorConfig } from "../shared/types.ts";
+import { isAgentRuntimeKind, type AgentConfig, type AgentId, type AgentProfile, type AgentRuntimeKind, type SupervisorConfig } from "../shared/types.ts";
 
 export type AgentRuntimeOverrides = Partial<Record<AgentId, AgentRuntimeKind>>;
 
@@ -22,13 +22,14 @@ export function createSupervisorProfile(cwd: string, config: SupervisorConfig): 
     ...(config.model?.runtimeKind === config.runtime && config.model.preferredModelId?.trim()
       ? { preferredModelId: config.model.preferredModelId.trim() }
       : {}),
+    ...(config.model?.runtimeKind === config.runtime && config.model.preferredMode?.trim()
+      ? { preferredMode: config.model.preferredMode.trim() }
+      : {}),
     ...(config.model?.runtimeKind === config.runtime && config.model.preferredReasoningValue?.trim()
       ? { preferredReasoningValue: config.model.preferredReasoningValue.trim() }
       : {}),
   };
 }
-
-const CONFIGURABLE_RUNTIME_KINDS = new Set<AgentRuntimeKind>(["claude-code", "codex", "codebuddy", "dsh", "workbuddy"]);
 
 export function parseAgentRuntimeOverrides(value: string | undefined): AgentRuntimeOverrides {
   const overrides: AgentRuntimeOverrides = {};
@@ -36,8 +37,8 @@ export function parseAgentRuntimeOverrides(value: string | undefined): AgentRunt
   for (const entry of value.split(",")) {
     const [agentId, runtime] = entry.split("=").map((part) => part.trim());
     if (!agentId || !runtime) continue;
-    if (!CONFIGURABLE_RUNTIME_KINDS.has(runtime as AgentRuntimeKind)) throw new Error(`Unsupported runtime for ${agentId}: ${runtime}`);
-    overrides[agentId] = runtime as AgentRuntimeKind;
+    if (!isAgentRuntimeKind(runtime)) throw new Error(`Unsupported runtime for ${agentId}: ${runtime}`);
+    overrides[agentId] = runtime;
   }
   return overrides;
 }
@@ -63,6 +64,9 @@ export function configsToProfiles(configs: readonly AgentConfig[], cwd: string):
     // 时所处的 runtime 与当前 runtime 不一致即不应用。
     ...(config.model?.runtimeKind === config.runtime && config.model.preferredModelId?.trim()
       ? { preferredModelId: config.model.preferredModelId.trim() }
+      : {}),
+    ...(config.model?.runtimeKind === config.runtime && config.model.preferredMode?.trim()
+      ? { preferredMode: config.model.preferredMode.trim() }
       : {}),
     ...(config.model?.runtimeKind === config.runtime && config.model.preferredReasoningValue?.trim()
       ? { preferredReasoningValue: config.model.preferredReasoningValue.trim() }

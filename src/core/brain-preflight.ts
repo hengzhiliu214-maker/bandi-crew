@@ -95,7 +95,9 @@ export function runPreflight(input: PreflightInput): PreflightResult {
     checks.push({ check: "model", status: "fail", reasonCode: "MODEL_RETIRED", message: rejection, observedAt: now });
   } else if (input.model.choices.length === 0) {
     checks.push({ check: "model", status: "unknown", reasonCode: "MODEL_LIST_UNAVAILABLE", message: "当前模型列表不可得，无法确认首选模型", observed: preferred, observedAt: now });
-  } else if (!modelChoiceMatches(preferred, input.model.choices)) {
+  } else if (input.runtime?.kind === "antigravity"
+    ? !input.model.choices.includes(preferred)
+    : !modelChoiceMatches(preferred, input.model.choices)) {
     checks.push({ check: "model", status: "fail", reasonCode: "MODEL_MISMATCH", message: `首选模型不在当前列表：${preferred}`, expected: preferred, observed: input.model.choices.slice(0, 5).join(","), observedAt: now });
   } else {
     checks.push({ check: "model", status: "pass", observed: preferred, observedAt: now });

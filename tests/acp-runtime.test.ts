@@ -1741,10 +1741,12 @@ test("a failed switch cannot continue under an excluded default; successful swit
 test("registered ACP runtimes cancel before prompt and honor ask decisions", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const runners = defaultAcpRunnerRegistry.list();
-  assert.equal(runners.length, 5);
+  assert.equal(runners.length, 6);
   for (const { definition: runtime } of runners) {
-    const fake = fakeConnector({ sessionConfigOptions: [modelOption()], setConfigOptionPending: true });
-    const handle = runAcp(runOptions({ preferredModelId: "model-b" }), runtime, fake.connector);
+    const preferredModelId = runtime.kind === "antigravity" ? "gemini-4-neon" : "model-b";
+    const option = modelOption({ options: [{ value: preferredModelId, name: "Target" }] });
+    const fake = fakeConnector({ sessionConfigOptions: [option], setConfigOptionPending: true });
+    const handle = runAcp(runOptions({ preferredModelId }), runtime, fake.connector);
     await handle.sessionId;
     handle.process.interrupt();
     t.mock.timers.tick(CANCEL_GRACE_MS);

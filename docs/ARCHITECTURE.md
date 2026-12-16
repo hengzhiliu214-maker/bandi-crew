@@ -12,7 +12,7 @@ React UI
   -> RunManager
   -> AgentRegistry / AgentSession
   -> Runtime adapter
-  -> Claude Code ACP, Codex ACP, or CodeBuddy ACP
+  -> one of the registered ACP runners
   -> Runtime stream events
   -> MessageStore + TerminalTranscriptStore
   -> SSE
@@ -146,10 +146,31 @@ model selection through ACP session config options. The flow is:
    connections that are reused without an RPC response fall back to the last
    known snapshot for the same decision.
 
-The five runtimes (claude-code, codex, codebuddy, dsh, workbuddy) use ACP
+The six runtimes (claude-code, codex, codebuddy, dsh, workbuddy, antigravity) use ACP
 model discovery. Codex uses advertised session model variants when available. The settings UI keeps a runtime-level refresh action visible
 even before the first successful probe, and distinguishes loading, unsupported,
 and failed discovery states so a failed probe can be retried.
+
+### Antigravity
+
+The Antigravity adapter uses the [official agy acp server](https://antigravity.google/docs/ide/extensions/acp/)
+over stdio, not an IDE bridge. The availability key is `agy`; the check
+`agy acp --help` verifies CLI support, not authentication. Sign in from a
+terminal with `agy acp --login` for a personal Google account; Orbit never
+initiates login or stores credentials. The CLI is resolved from
+`ORBIT_AGY_PATH`, the official user install location, then PATH.
+`ORBIT_AGY_PROXY` overrides the inherited proxy for this child only; use
+`direct` to opt out. In the absence of proxy variables, enabled macOS
+loopback HTTP(S) proxies are inherited.
+
+Settings use advertised ACP selects only: `model`, `thought_level` and
+`mode`. The current-line filter keeps Gemini 4 first and partner Claude
+5.5 only where offered. Probe choices never stand in for session values.
+A pinned model must be confirmed before sending a prompt. Ask mode
+permits Default and Plan, and resets an inherited automatic mode to the
+advertised Default before a prompt. CLI-local permission rules still apply.
+The shared runner handles tool decisions, cancellation and resume/load.
+Existing workspace presets and stored employee configurations are not migrated.
 
 ## Routing Rules
 

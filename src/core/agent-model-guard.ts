@@ -31,7 +31,7 @@ import type { AgentConfig, AgentModelStateSnapshot } from "../shared/types.ts";
  * 列表、或与快照当前值无关）不受影响；员工没有已保存偏好时首次设定
  * 也不拦截。
  */
-export type StalePreferenceField = "model" | "reasoning";
+export type StalePreferenceField = "model" | "reasoning" | "mode";
 
 export type StalePreferenceOverwrite = {
   agentId: AgentConfig["id"];
@@ -81,6 +81,16 @@ export function findStaleSnapshotPreferenceOverwrite(
         field: "model",
         storedValue: storedModel,
         incomingValue: incomingModel,
+      };
+    }
+
+    const storedMode = current.model?.runtimeKind === current.runtime ? current.model?.preferredMode?.trim() : undefined;
+    const incomingMode = next.model?.runtimeKind === next.runtime ? next.model?.preferredMode?.trim() : undefined;
+    if (storedMode && incomingMode && storedMode !== incomingMode
+      && snapshot.mode?.currentValueSource === "session" && snapshot.mode.currentValue === incomingMode) {
+      return {
+        agentId: next.id, agentName: next.name || next.id, field: "mode",
+        storedValue: storedMode, incomingValue: incomingMode,
       };
     }
 

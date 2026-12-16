@@ -8,7 +8,7 @@ test("runtime priority defaults to codex and ranks claude-code last", () => {
   // UI (preferredSupervisionRuntime), the preset fallback pool, and the
   // settings page first-available runtime. Codex must stay first so the
   // supervisor defaults to Codex; claude-code stays selectable, ranked last.
-  assert.deepEqual(AGENT_RUNTIME_PRIORITY, ["codex", "codebuddy", "dsh", "workbuddy", "claude-code"]);
+  assert.deepEqual(AGENT_RUNTIME_PRIORITY, ["codex", "codebuddy", "dsh", "workbuddy", "antigravity", "claude-code"]);
   assert.equal(AGENT_RUNTIME_PRIORITY[0], "codex");
   assert.equal(AGENT_RUNTIME_PRIORITY[AGENT_RUNTIME_PRIORITY.length - 1], "claude-code");
 });

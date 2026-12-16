@@ -120,6 +120,7 @@ export type AcpConnection = {
   prompt(request: PromptRequest): Promise<PromptResponse>;
   cancel(sessionId: string): Promise<void>;
   hasSession?(sessionId: string): boolean;
+  sessionOptionsFor?(sessionId: string): SessionConfigOption[] | undefined;
   /**
    * 可选：连接世代信息（Dot 0094）。connectionGeneration 是本连接（底层
    * agent 进程）在连接池内的世代序号；sessionGeneration 返回某会话由
@@ -182,6 +183,13 @@ export type AcpRuntimeDefinition = {
   displayName: string;
   buildCommand: (env?: NodeJS.ProcessEnv) => AcpCommand;
   agentIdEnvNames?: string[];
+  loginHint?: string;
+  sessionOptions?: {
+    model: string;
+    reasoning: string;
+    mode: string;
+    selectMode: (options: AcpRunOptions, current?: string) => string | undefined;
+  };
   toolNameMetaKeys?: string[];
   envForRun?: (options: AcpRunOptions) => NodeJS.ProcessEnv;
   isDiagnosticMessage?: (update: SessionNotification["update"]) => boolean;
@@ -582,7 +590,7 @@ export function runAcp(
       // Cancellation can happen during initialize/session setup, before the
       // prompt response has a chance to report stopReason=cancelled.
       if (cancelled) throw cancellationError();
-      throw error;
+      throw sessionError(definition, error);
     } finally {
       acceptingUpdates = false;
       resolveSessionId(activeSessionId);
@@ -630,6 +638,12 @@ export function runAcp(
 // 机器唤醒后多进程争抢时曾连续 5 次超过 15s 导致模型获取超时；留足余量避免误杀慢启动。
 const MODEL_PROBE_TIMEOUT_MS = 30_000;
 
+function sessionError(definition: AcpRuntimeDefinition, error: unknown) {
+  return definition.loginHint && (error as { code?: unknown } | null)?.code === -32000
+    ? Object.assign(new Error(definition.loginHint), { code: -32000 })
+    : error;
+}
+
 /**
  * 在不发送 prompt 的前提下读取 runtime 的模型配置。设置面板首次打开时使用，
  * 连接和临时 session 都会在读取完成后销毁，不会写入员工的会话记录。
@@ -666,6 +680,8 @@ export async function probeAcpModelState(
       timeout.unref?.();
     });
     return await Promise.race([probe, deadline]);
+  } catch (error) {
+    throw sessionError(definition, error);
   } finally {
     if (timeout) clearTimeout(timeout);
     connection?.destroy?.();
@@ -738,6 +754,8 @@ export async function probeAcpCommands(
       timeout.unref?.();
     });
     return await Promise.race([probe, deadline]);
+  } catch (error) {
+    throw sessionError(definition, error);
   } finally {
     if (timeout) clearTimeout(timeout);
     if (graceTimer) clearTimeout(graceTimer);
@@ -803,8 +821,8 @@ async function prepareSession(
   }
 
   if (connection.hasSession?.(existingSessionId)) {
-    // 池复用捷径：不发任何 RPC，没有新快照；调用方用上一次快照补发模型偏好。
-    return { sessionId: existingSessionId, configOptions: undefined, reusedConnectionSession: true };
+    // 复用同一进程同一会话的模式与模型，不能借用其他会话的工作区快照。
+    return { sessionId: existingSessionId, configOptions: connection.sessionOptionsFor?.(existingSessionId), reusedConnectionSession: true };
   }
 
   const request = {
@@ -1048,11 +1066,25 @@ export function toReasoningSnapshot(
   currentValueSource: "probe" | "session" = "session",
 ): AgentReasoningStateSnapshot | undefined {
   if (!configOptions) return undefined;
+  if (definition.sessionOptions) {
+    return selectSnapshot(configOptions, definition.sessionOptions.reasoning, "thought_level", currentValueSource, true);
+  }
   const expected = REASONING_CONFIG_OPTIONS[definition.kind];
   if (!expected) return undefined;
+  return selectSnapshot(configOptions, expected.id, expected.category, currentValueSource);
+}
+
+function selectSnapshot(
+  configOptions: SessionConfigOption[],
+  id: string,
+  category: string,
+  currentValueSource: "probe" | "session",
+  allowMissingCategory = false,
+): AgentReasoningStateSnapshot | undefined {
   const option = configOptions.find(
     (candidate): candidate is Extract<SessionConfigOption, { type: "select" }> =>
-      candidate.type === "select" && candidate.id === expected.id && candidate.category === expected.category,
+      candidate.type === "select" && candidate.id === id
+        && (candidate.category === category || (allowMissingCategory && candidate.category == null)),
   );
   if (!option) return undefined;
   return {
@@ -1080,9 +1112,14 @@ export function toModelSnapshot(
   if (!configOptions) return null;
   const modelOption = configOptions.find(
     (option): option is Extract<SessionConfigOption, { type: "select" }> =>
-      option.type === "select" && option.category === "model",
+      option.type === "select" && (definition.sessionOptions
+        ? option.id === definition.sessionOptions.model && (option.category === "model" || option.category == null)
+        : option.category === "model"),
   );
   const reasoning = toReasoningSnapshot(configOptions, definition, currentValueSource);
+  const mode = definition.sessionOptions
+    ? selectSnapshot(configOptions, definition.sessionOptions.mode, "mode", currentValueSource, true)
+    : undefined;
   // Codex 变体路径：适配器枚举出变体清单时，模型清单与当前值以变体为准，
   // configOptions 的基础 model 不再作为 choices 来源（两条路径不得混用）。
   if (definition.kind === "codex" && legacyModels && legacyModels.availableModels.length > 0) {
@@ -1104,7 +1141,7 @@ export function toModelSnapshot(
   // 承接规则：本次没有变体数据（如 config_option_update 只带 config
   // options）时，不得把已确认的变体快照覆盖回基础模型形态——沿用上一次
   // 会话快照的变体清单与当前值。
-  const carry = !legacyModels &&
+  const carry = !definition.sessionOptions && !legacyModels &&
     options.lastSessionConfig?.modelApplyPath === "session_model" &&
     options.lastSessionConfig.runtimeKind === definition.kind &&
     options.lastSessionConfig.agentId === options.agentId
@@ -1119,6 +1156,7 @@ export function toModelSnapshot(
       ? carry.currentValue
       : currentValueSource === "session" ? modelOption?.currentValue : undefined,
     currentValueSource,
+    ...(mode ? { mode } : {}),
     ...(carry ? { modelApplyPath: "session_model" as const } : {}),
     ...(reasoning ? { reasoning } : {}),
     updatedAt: new Date().toISOString(),
@@ -1169,7 +1207,10 @@ async function applyPreferredModel(
   const rejection = modelRejection(definition.kind, preferred);
   if (rejection) throw new Error(rejection);
   const last = options.lastSessionConfig;
-  const previous = last?.runtimeKind === definition.kind && last.agentId === options.agentId ? last : undefined;
+  const previous = !definition.sessionOptions && last?.runtimeKind === definition.kind && last.agentId === options.agentId ? last : undefined;
+  if (definition.sessionOptions && preferred && !snapshot?.choices.some((choice) => choice.value === preferred)) {
+    throw new Error(`${definition.displayName} 当前会话未提供首选模型，请刷新模型列表。`);
+  }
   let active = snapshot?.currentValue ?? previous?.currentValue;
   if (preferred) {
     const reference = snapshot ?? previous;
@@ -1204,6 +1245,7 @@ async function applyPreferredModel(
           });
           emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(reference, preferred)}。`);
         } catch (error) {
+          if (definition.sessionOptions) throw error;
           emitModelNotice(
             options,
             `${definition.displayName} 模型切换失败（${summarizeRestoreFailure(error)}），继续使用当前模型。`,
@@ -1229,9 +1271,13 @@ async function applyPreferredModel(
           latestConfigOptions = response.configOptions ?? latestConfigOptions;
           const updated = toModelSnapshot(response.configOptions, options, definition);
           if (updated) options.onSessionConfig?.(updated);
+          if (definition.sessionOptions && updated?.currentValue !== preferred) {
+            throw new Error(`${definition.displayName} 未确认首选模型。`);
+          }
           active = updated?.currentValue ?? active;
           emitModelNotice(options, `${definition.displayName} 模型已切换为 ${modelLabel(updated ?? reference, preferred)}。`);
         } catch (error) {
+          if (definition.sessionOptions) throw error;
           emitModelNotice(
             options,
             `${definition.displayName} 模型切换失败（${summarizeRestoreFailure(error)}），继续使用当前模型。`,
@@ -1243,6 +1289,25 @@ async function applyPreferredModel(
   // A failed switch must not silently send a prompt under a retired default.
   const unavailable = modelRejection(definition.kind, active);
   if (unavailable) throw new Error(unavailable);
+  if (definition.sessionOptions) {
+    if (preferred && active !== preferred) throw new Error(`${definition.displayName} 未确认首选模型，请刷新模型列表。`);
+    const mode = latestConfigOptions
+      ? selectSnapshot(latestConfigOptions, definition.sessionOptions.mode, "mode", "session", true)
+      : undefined;
+    const desired = definition.sessionOptions.selectMode(options, mode?.currentValue);
+    if (desired && desired !== mode?.currentValue) {
+      if (!mode?.choices.some(({ value }) => value === desired)) {
+        throw new Error(`${definition.displayName} 当前会话未提供所选模式。`);
+      }
+      const response = await connection.setConfigOption({ sessionId, configId: mode.configId, value: desired });
+      latestConfigOptions = response.configOptions;
+      const updated = toModelSnapshot(latestConfigOptions, options, definition);
+      if (updated) options.onSessionConfig?.(updated);
+      if (updated?.mode?.currentValue !== desired || (active && updated.currentValue !== active)) {
+        throw new Error(`${definition.displayName} 未确认模式或模型，任务未发送。`);
+      }
+    }
+  }
   await applyPreferredReasoning(connection, sessionId, options, definition, latestConfigOptions);
 }
 
@@ -1264,11 +1329,11 @@ async function applyPreferredReasoning(
 ): Promise<void> {
   const preferred = options.preferredReasoningValue?.trim();
   if (!preferred) return;
-  if (!REASONING_CONFIG_OPTIONS[definition.kind]) return;
+  if (!definition.sessionOptions && !REASONING_CONFIG_OPTIONS[definition.kind]) return;
   let reference: AgentReasoningStateSnapshot | undefined;
   if (configOptions) {
     reference = toReasoningSnapshot(configOptions, definition);
-  } else {
+  } else if (!definition.sessionOptions) {
     const last = options.lastSessionConfig;
     if (last && last.runtimeKind === definition.kind && last.agentId === options.agentId) {
       reference = last.reasoning;
@@ -1298,11 +1363,19 @@ async function applyPreferredReasoning(
     });
     const updated = toModelSnapshot(response.configOptions, options, definition);
     if (updated) options.onSessionConfig?.(updated);
+    if (definition.sessionOptions) {
+      const before = toModelSnapshot(configOptions, options, definition);
+      if (updated?.reasoning?.currentValue !== preferred || updated.currentValue !== before?.currentValue
+        || updated.mode?.currentValue !== before?.mode?.currentValue) {
+        throw new Error(`${definition.displayName} 未确认思考强度、模式或模型，任务未发送。`);
+      }
+    }
     emitModelNotice(
       options,
       `${definition.displayName} 思考强度已切换为 ${modelLabel(updated?.reasoning ?? reference, preferred)}。`,
     );
   } catch (error) {
+    if (definition.sessionOptions) throw error;
     emitModelNotice(
       options,
       `${definition.displayName} 思考强度切换失败（${summarizeRestoreFailure(error)}），继续使用当前设置。`,
