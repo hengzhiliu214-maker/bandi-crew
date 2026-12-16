@@ -23,26 +23,48 @@ export class ServiceLog {
       maxBytes: this.maxBytes, maxFiles: 3 };
   }
 
+  // Exercise the same append path on quiet ticks without emitting heartbeats
+  // or advancing the time of the last real diagnostic.
+  probe(): void {
+    this.access();
+  }
+
   write(code: Code): void {
+    if (codes.includes(code)) this.access(code);
+  }
+
+  private access(code?: Code): void {
     try {
-      if (!codes.includes(code)) return;
       const at = new Date().toISOString();
-      const line = JSON.stringify({ at, code, pid: process.pid }) + "\n";
+      const line = code ? JSON.stringify({ at, code, pid: process.pid }) + "\n" : "";
       const bytes = Buffer.byteLength(line);
       fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      if (!fs.lstatSync(this.dir).isDirectory() || bytes > this.maxBytes) throw Error();
+      const dir = fs.lstatSync(this.dir);
+      if (!dir.isDirectory() || bytes > this.maxBytes) throw Error();
+      if ((dir.mode & 0o7777) !== 0o700) fs.chmodSync(this.dir, 0o700);
       const [active, prior] = ["", ".1", ".2"].map(suffix => {
-        const stat = fs.lstatSync(this.file + suffix, { throwIfNoEntry: false });
+        const path = this.file + suffix;
+        const stat = fs.lstatSync(path, { throwIfNoEntry: false });
         if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error();
+        if (stat && (stat.mode & 0o7777) !== 0o600) fs.chmodSync(path, 0o600);
         return stat;
       });
-      if (active && active.size + bytes > this.maxBytes) {
+      if (line && active && active.size + bytes > this.maxBytes) {
         if (prior) fs.renameSync(this.file + ".1", this.file + ".2");
         fs.renameSync(this.file, this.file + ".1");
       }
-      fs.appendFileSync(this.file, line, { mode: 0o600 });
+      const { O_CREAT, O_APPEND, O_WRONLY, O_NOFOLLOW } = fs.constants;
+      const fd = fs.openSync(this.file, O_CREAT | O_APPEND | O_WRONLY | (O_NOFOLLOW ?? 0), 0o600);
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.nlink !== 1) throw Error();
+        if ((stat.mode & 0o7777) !== 0o600) fs.fchmodSync(fd, 0o600);
+        if (line) fs.appendFileSync(fd, line);
+      } finally {
+        fs.closeSync(fd);
+      }
       this.writable = true;
-      this.lastWriteAt = at;
+      if (line) this.lastWriteAt = at;
     } catch {
       this.failures++;
       this.writable = false;

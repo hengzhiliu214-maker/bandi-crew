@@ -561,5 +561,17 @@ The startup sample and five-second timer isolate sampling, checkpointing,
 event writes and reminders. `GET /api/brain/health` reports monitor ticks,
 failures and last success, event backlog, blocked allocation, overflow and
 log health. Event producers share a FIFO of up to 4096 pending records.
-Retries preserve order within the process; pending writes are not durable
-across crashes. Overflow is counted. See [data layout](DATA_DIRECTORY.md).
+Acceptance means queued, not durable. After an append failure the next
+flush rescans the ledger before retrying the head; ambiguous sequences
+still block writes. Only the accepted prefix is retained. Overflow counts
+rejected attempts (including retries), not unique events, and does not reset
+when the queue drains. Pending writes and counters are in memory only:
+a process crash can lose them. A write with an uncertain outcome is not
+an exactly-once guarantee.
+
+With service logging enabled, quiet samples check append access without
+writing heartbeat lines. A failed diagnostic or access check degrades the
+monitor. Success resumes only after all faults clear and the fixed
+`monitor_recovered` record is written. On POSIX, the service directory
+and active/rotated files are tightened to 0700 and 0600 respectively.
+See [data layout](DATA_DIRECTORY.md).

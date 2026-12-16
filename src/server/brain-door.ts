@@ -73,10 +73,18 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
   const gateStore = new GateCardStore(gateCardsPath(deps.baseDir));
   const gateService = new GateService(gateStore);
   const monitorState = { ticks: 0, failures: 0, lastTickAt: "", lastSuccessAt: "", degraded: false };
-  const health = () => ({
-    monitor: { ...monitorState }, events: deps.eventLog.health(),
-    log: deps.serviceLog ? { enabled: true, ...deps.serviceLog.health() } : { enabled: false },
-  });
+  // A lifecycle write (e.g. ready) can fail between ticks, and a later
+  // successful write must not silently erase the outstanding recovery.
+  let recoveredLogFailures = 0;
+  const health = () => {
+    const log = deps.serviceLog?.health();
+    const logDegraded = log && (!log.writable || log.failures > recoveredLogFailures);
+    return {
+      monitor: { ...monitorState, degraded: monitorState.degraded || !!logDegraded },
+      events: deps.eventLog.health(),
+      log: log ? { enabled: true, ...log } : { enabled: false },
+    };
+  };
 
   /** 到线时**先落盘已由 service 完成**，这里只负责写事件（含剩哪项/证据/要决定什么）。 */
   const emitGateEvent = (card: import("../core/gate-card.ts").GateCard, reasons: Array<{ code: string; detail: string }>): void => {
@@ -406,12 +414,23 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
     try { remind(); } catch { fault("reminder_failed"); }
     const events = deps.eventLog.health();
     if (events.pending || events.blocked) fault("events_failed");
-    if (!failed) {
-      monitorState.lastSuccessAt = monitorState.lastTickAt;
-      if (monitorState.degraded || (deps.serviceLog && !deps.serviceLog.health().writable)) {
-        deps.serviceLog?.write("monitor_recovered");
+    const log = deps.serviceLog;
+    if (log) {
+      if (!failed && (monitorState.degraded || log.health().failures > recoveredLogFailures)) {
+        log.write("monitor_recovered");
+      } else if (!failed || log.health().writable) {
+        // Do not replace a failed fault write with a successful open.
+        log.probe();
+      }
+      const state = log.health();
+      if (!state.writable) {
+        monitorState.failures++;
+        failed = true;
+      } else if (!failed) {
+        recoveredLogFailures = state.failures;
       }
     }
+    if (!failed) monitorState.lastSuccessAt = monitorState.lastTickAt;
     monitorState.degraded = failed;
   };
 

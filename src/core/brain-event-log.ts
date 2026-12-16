@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { fileVersion } from "./data-safety.ts";
 import { dirname, join } from "node:path";
 
@@ -117,6 +117,7 @@ export class BrainEventLog {
 
   private load(): void {
     const version = fileVersion(this.filePath);
+    if (version && !lstatSync(this.filePath).isFile()) throw new Error("ORBIT_DATA: invalid event file");
     const content = version ? readFileSync(this.filePath, "utf8") : "";
     const state = scan(content, false);
     this.generation = version;
@@ -150,7 +151,13 @@ export class BrainEventLog {
     }
     while (this.pending.length) {
       try { this.append(this.pending[0]!); }
-      catch { this.failures++; return; }
+      catch {
+        // Generation checks and mkdir can fail before appendFileSync. Keep the
+        // head, but never retry it against a stale sequence or tail separator.
+        this.loaded = false;
+        this.failures++;
+        return;
+      }
       this.pending.shift();
     }
   }
@@ -166,13 +173,15 @@ export class BrainEventLog {
     const prefix = this.separateTail ? "\n" : "";
     try {
       appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, "utf8");
-      this.sequence = sequence;
-      this.separateTail = false;
-      this.generation = fileVersion(this.filePath);
     } catch (error) {
       this.loaded = false; // a partial write needs a new scan and separator
       throw error;
     }
+    this.sequence = sequence;
+    this.separateTail = false;
+    // A failed post-write stat must not replay an already appended head.
+    try { this.generation = fileVersion(this.filePath); }
+    catch { this.loaded = false; this.failures++; }
     return record;
   }
 
