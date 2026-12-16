@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readState, dataError, fileVersion } from "./data-safety.ts";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -166,18 +167,20 @@ export const DEFAULT_ADJACENCY_PROBE_LIMIT = 6;
  * 为什么落盘：换会话、换人、重启都不能清零（11 号明确要求）。
  */
 export class GateCardStore {
-  private readonly cards = new Map<string, GateCard>();
+  private cards = new Map<string, GateCard>();
 
   constructor(private readonly filePath: string | null = null) {
     if (filePath) this.restore();
   }
 
   get(stage: string): GateCard | undefined {
-    return this.cards.get(stage);
+    this.checkGeneration();
+    return structuredClone(this.cards.get(stage));
   }
 
   list(): GateCard[] {
-    return [...this.cards.values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    this.checkGeneration();
+    return structuredClone([...this.cards.values()]).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   /** 待决卡（需要 Muse 看的）。 */
@@ -186,13 +189,15 @@ export class GateCardStore {
   }
 
   put(card: GateCard): void {
-    this.cards.set(card.acceptance.stage, card);
-    this.persist();
+    const next = new Map(this.cards);
+    next.set(card.acceptance.stage, structuredClone(card));
+    this.persist(next);
+    this.cards = next;
   }
 
   /** 建卡：同 stage 已存在则返回既有卡（不重置额度、不清轮次）。 */
   create(input: CreateCardInput, now: () => Date = () => new Date()): GateCard {
-    const existing = this.cards.get(input.stage);
+    const existing = this.get(input.stage);
     if (existing) return existing;
     const at = now().toISOString();
     const card: GateCard = {
@@ -225,25 +230,41 @@ export class GateCardStore {
     return card;
   }
 
-  private persist(): void {
+  private persist(cards: Map<string, GateCard>): void {
     if (!this.filePath) return;
-    const payload = { schemaVersion: 1, cards: [...this.cards.values()] };
+    this.checkGeneration();
+    const payload = { schemaVersion: 1, cards: [...cards.values()] };
     mkdirSync(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.tmp`;
     writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
     renameSync(temp, this.filePath);
+    this.generation = fileVersion(this.filePath);
+  }
+
+  private generation?: string;
+
+  private checkGeneration(): void {
+    if (this.filePath && fileVersion(this.filePath) !== this.generation) throw dataError(this.filePath);
   }
 
   private restore(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    try {
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as { cards?: GateCard[] };
-      for (const card of raw.cards ?? []) {
-        if (card?.acceptance?.stage) this.cards.set(card.acceptance.stage, card);
+    const file = this.filePath;
+    if (!file) return;
+    this.generation = fileVersion(file);
+    readState(file, (value) => {
+      const raw = value as { schemaVersion: number; cards: GateCard[] };
+      if (raw?.schemaVersion !== 1 || !Array.isArray(raw.cards)) throw dataError(file);
+      for (const card of raw.cards) {
+        const stage = card?.acceptance?.stage;
+        if (typeof stage !== "string" || !stage.trim() || stage !== card.cardId || this.cards.has(stage)
+          || card.schemaVersion !== 1 || !["open", "decision_required", "decided", "closed"].includes(card.status)
+          || !Array.isArray(card.acceptance.items) || !Array.isArray(card.rounds) || !Array.isArray(card.findings)
+          || !Array.isArray(card.decisions) || !Array.isArray(card.budget?.adjacencyUsed)
+          || !Number.isSafeInteger(card.budget.roundLimit) || !Number.isSafeInteger(card.budget.adjacencyLimit)
+          || typeof card.createdAt !== "string") throw dataError(file);
+        this.cards.set(stage, card);
       }
-    } catch {
-      // 坏文件不影响启动。
-    }
+    });
   }
 }
 

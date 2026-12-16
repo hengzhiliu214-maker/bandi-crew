@@ -64,6 +64,8 @@ function smokeEnv(port, homeDir) {
   return {
     ...process.env,
     HOME: homeDir,
+    ORBIT_DATA_ROOT: path.join(homeDir, ".orbit"),
+    ORBIT_STRICT_PORT: "1",
     USERPROFILE: homeDir,
     ORBIT_PORT: String(port),
     ORBIT_RUNTIME_PROBE_INTERVAL_MS: "600000",

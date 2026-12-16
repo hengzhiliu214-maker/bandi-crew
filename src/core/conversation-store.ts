@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -132,17 +133,15 @@ export class ConversationStore {
   }
 
   private loadData(workspaceId: string): ConversationData {
-    try {
-      const content = fs.readFileSync(this.filePath(workspaceId), "utf8");
-      const parsed = JSON.parse(content) as ConversationData;
-      return {
-        conversations: Array.isArray(parsed.conversations)
-          ? parsed.conversations.map(withNormalizedFields)
-          : [],
-      };
-    } catch {
-      return { conversations: [] };
-    }
+    const file = this.filePath(workspaceId);
+    return readState(file, (value) => {
+      const rows = (value as ConversationData)?.conversations;
+      if (!Array.isArray(rows) || rows.some((row) => !row?.id || typeof row.id !== "string"
+        || row.workspaceId !== workspaceId || typeof row.name !== "string" || typeof row.lastOpenedAt !== "string") || new Set(rows.map((row) => row.id)).size !== rows.length) {
+        throw dataError(file);
+      }
+      return { conversations: rows.map(withNormalizedFields) };
+    }) ?? { conversations: [] };
   }
 
   private saveData(workspaceId: string, data: ConversationData): void {

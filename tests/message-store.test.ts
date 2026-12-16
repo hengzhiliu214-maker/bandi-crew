@@ -295,14 +295,14 @@ test("persisted store handles missing file gracefully", () => {
   }
 });
 
-test("persisted store handles corrupted file gracefully", () => {
+test("persisted store rejects corrupt legacy data without replacing it", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-msg-test-"));
   const filePath = path.join(dir, "messages.json");
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(filePath, "not valid json{{");
-    const store = new MessageStore(filePath);
-    assert.equal(store.list().length, 0);
+    assert.throws(() => new MessageStore(filePath), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(filePath, "utf8"), "not valid json{{");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

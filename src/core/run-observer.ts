@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { readState, dataError, fileVersion } from "./data-safety.ts";
+import { mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { RuntimeEvent } from "../shared/types.ts";
@@ -368,6 +369,7 @@ export class RunObserver {
   /** 落盘快照：重启后近 1 小时记录仍可读。 */
   persist(): void {
     if (!this.snapshotPath) return;
+    this.checkGeneration();
     this.prune();
     const payload = {
       schemaVersion: 1,
@@ -378,16 +380,26 @@ export class RunObserver {
     const temp = `${this.snapshotPath}.tmp`;
     writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
     renameSync(temp, this.snapshotPath);
+    this.generation = fileVersion(this.snapshotPath);
+  }
+
+  private generation?: string;
+
+  private checkGeneration(): void {
+    if (this.snapshotPath && fileVersion(this.snapshotPath) !== this.generation) throw dataError(this.snapshotPath);
   }
 
   private restore(): void {
-    if (!this.snapshotPath || !existsSync(this.snapshotPath)) return;
-    try {
-      const raw = JSON.parse(readFileSync(this.snapshotPath, "utf8")) as {
-        runs?: Array<RunObservation>;
+    const file = this.snapshotPath;
+    if (!file) return;
+    this.generation = fileVersion(file);
+    readState(file, (value) => {
+      const raw = value as {
+        schemaVersion: number; runs: RunObservation[];
       };
-      for (const observation of raw.runs ?? []) {
-        if (!observation?.runId) continue;
+      if (raw?.schemaVersion !== 1 || !Array.isArray(raw.runs)) throw dataError(file);
+      for (const observation of raw.runs) {
+        if (!observation?.runId) throw dataError(file);
         const key = `${observation.workspaceId}\u0000${observation.conversationId}\u0000${observation.runId}`;
         // 重启前仍在跑的，标为 terminal(unknown)，**不刷新 startedAt**。
         if (observation.lifecycle !== "terminal") {
@@ -395,11 +407,10 @@ export class RunObserver {
           observation.outcome = observation.outcome ?? "unknown";
           observation.activeTools = [];
         }
+        if (this.runs.has(key)) throw dataError(file);
         this.runs.set(key, observation);
       }
-    } catch {
-      // 快照损坏不影响启动。
-    }
+    });
   }
 
   /** 按 runId 查已观察的运行（终态收尾用）。 */

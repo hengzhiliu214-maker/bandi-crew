@@ -91,7 +91,7 @@ test("save and load round-trip without a role model", () => {
   }
 });
 
-test("invalid or missing files fall back to the new defaults", () => {
+test("only missing files fall back to the new defaults", () => {
   const dir = tempDir();
   try {
     const store = new AgentConfigStore(dir);
@@ -99,7 +99,7 @@ test("invalid or missing files fall back to the new defaults", () => {
     const filePath = path.join(dir, "workspaces", "ws1", "agents.json");
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, JSON.stringify([{ id: "old", name: "旧员工", role: "developer", runtime: "claude-code", systemPrompt: "x", enabled: true }]));
-    assert.deepEqual(store.load("ws1").map((item) => item.id), DEFAULT_AGENT_CONFIGS.map((item) => item.id));
+    assert.throws(() => store.load("ws1"), /ORBIT_DATA/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

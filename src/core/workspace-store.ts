@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -38,20 +39,12 @@ export class WorkspaceStore {
 
   resolve(cwd: string): WorkspaceInfo {
     const id = WorkspaceStore.deriveId(cwd);
-    const metadataPath = this.metadataPath(id);
-
-    try {
-      const metadata = this.readMetadata(id);
-      const updated = { ...metadata, lastOpenedAt: new Date().toISOString() };
-      this.writeMetadata(id, updated);
+    const metadata = this.get(id);
+    if (metadata) {
+      this.writeMetadata(id, { ...metadata, lastOpenedAt: new Date().toISOString() });
       return { id: metadata.id, name: metadata.name, path: metadata.path };
-    } catch {
-      const now = new Date().toISOString();
-      const name = path.basename(cwd);
-      const workspace: WorkspaceMetadata = { id, name, path: path.resolve(cwd), createdAt: now, lastOpenedAt: now };
-      this.writeMetadata(id, workspace);
-      return { id, name, path: path.resolve(cwd) };
     }
+    return this.create(path.basename(cwd), cwd);
   }
 
   list(): Workspace[] {
@@ -61,9 +54,10 @@ export class WorkspaceStore {
       const workspaces: Workspace[] = [];
       for (const entry of entries) {
         try {
-          workspaces.push(this.readMetadata(entry));
+          const row = this.get(entry);
+          if (row) workspaces.push(row);
         } catch {
-          // skip malformed workspace directories
+          console.warn("[ORBIT_DATA] invalid workspace metadata", this.metadataPath(entry));
         }
       }
       workspaces.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -74,11 +68,13 @@ export class WorkspaceStore {
   }
 
   get(id: string): Workspace | null {
-    try {
-      return this.readMetadata(id);
-    } catch {
-      return null;
-    }
+    const file = this.metadataPath(id);
+    return readState(file, (value) => {
+      const row = value as WorkspaceMetadata;
+      if (row?.id !== id || typeof row.path !== "string" || typeof row.name !== "string"
+        || typeof row.createdAt !== "string") throw dataError(file);
+      return row;
+    }) ?? null;
   }
 
   create(name: string, dirPath: string): Workspace {
@@ -153,10 +149,6 @@ export class WorkspaceStore {
 
   private metadataPath(id: string): string {
     return path.join(this.baseDir, "workspaces", id, "workspace.json");
-  }
-
-  private readMetadata(id: string): WorkspaceMetadata {
-    return JSON.parse(fs.readFileSync(this.metadataPath(id), "utf8")) as WorkspaceMetadata;
   }
 
   private writeMetadata(id: string, metadata: WorkspaceMetadata): void {

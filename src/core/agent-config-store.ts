@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
@@ -131,17 +132,17 @@ export class AgentConfigStore {
   }
 
   load(workspaceId: string): AgentConfig[] {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.configPath(workspaceId), "utf8")) as AgentConfig[] | { configs: AgentConfig[] };
+    const file = this.configPath(workspaceId);
+    return readState(file, (value) => {
+      const parsed = value as AgentConfig[] | { configs: AgentConfig[] };
       const configs = Array.isArray(parsed) ? parsed : parsed?.configs;
-      if (!Array.isArray(configs) || validateAgentConfigs(configs).length > 0) return structuredClone(DEFAULT_AGENT_CONFIGS);
+      if (!Array.isArray(configs) || validateAgentConfigs(configs).length) throw dataError(file);
       return configs;
-    } catch {
-      return structuredClone(DEFAULT_AGENT_CONFIGS);
-    }
+    }) ?? structuredClone(DEFAULT_AGENT_CONFIGS);
   }
 
   save(workspaceId: string, configs: AgentConfig[]): void {
+    this.load(workspaceId); // reset and direct save must also reject damaged state
     const filePath = this.configPath(workspaceId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmpFile = `${filePath}.tmp`;

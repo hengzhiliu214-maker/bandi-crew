@@ -48,6 +48,12 @@ export type ReadResult = {
   empty: boolean;
 };
 
+function parseEvent(line: string): BrainEvent {
+  const event = JSON.parse(line) as BrainEvent;
+  if (!Number.isSafeInteger(event?.sequence) || event.sequence < 1) throw new Error("Invalid log sequence");
+  return event;
+}
+
 const FILE_NAME = "brain-events.ndjson";
 
 export function brainEventsPath(baseDir: string): string {
@@ -61,6 +67,7 @@ export function brainEventsPath(baseDir: string): string {
  */
 export class BrainEventLog {
   private sequence = 0;
+  private separateTail = false;
 
   constructor(private readonly filePath: string) {
     this.sequence = this.lastSequence();
@@ -69,19 +76,23 @@ export class BrainEventLog {
   private lastSequence(): number {
     if (!existsSync(this.filePath)) return 0;
     let last = 0;
-    for (const line of readFileSync(this.filePath, "utf8").split("\n")) {
+    const content = readFileSync(this.filePath, "utf8");
+    this.separateTail = !!content && !content.endsWith("\n");
+    for (const line of content.split("\n")) {
       if (!line.trim()) continue;
       try {
-        const parsed = JSON.parse(line) as { sequence?: unknown };
-        if (typeof parsed.sequence === "number" && parsed.sequence > last) last = parsed.sequence;
+        last = Math.max(last, parseEvent(line).sequence);
       } catch {
-        // 坏行跳过。
+        // Preserve an interrupted record and reserve at least one sequence slot.
+        const partial = /"sequence"\s*:\s*(\d+)/.exec(line);
+        last = Math.max(last + 1, Number(partial?.[1] ?? 0));
       }
     }
     return last;
   }
 
   append(event: Omit<BrainEvent, "schemaVersion" | "sequence" | "eventId">): BrainEvent {
+    if (!Number.isSafeInteger(this.sequence + 1)) throw new Error("ORBIT_DATA: invalid event sequence");
     this.sequence += 1;
     const record: BrainEvent = {
       schemaVersion: 1,
@@ -90,7 +101,10 @@ export class BrainEventLog {
       ...event,
     };
     mkdirSync(dirname(this.filePath), { recursive: true });
-    appendFileSync(this.filePath, `${JSON.stringify(record)}\n`, "utf8");
+    const prefix = this.separateTail ? "\n" : "";
+    this.separateTail = true; // a failed append may itself have written a partial line
+    appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, "utf8");
+    this.separateTail = false;
     return record;
   }
 
@@ -110,7 +124,7 @@ export class BrainEventLog {
     for (const line of readFileSync(this.filePath, "utf8").split("\n")) {
       if (!line.trim()) continue;
       try {
-        all.push(JSON.parse(line) as BrainEvent);
+        all.push(parseEvent(line));
       } catch {
         badLines += 1;
       }

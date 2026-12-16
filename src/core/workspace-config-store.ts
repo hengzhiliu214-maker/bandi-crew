@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,20 +29,15 @@ export class WorkspaceConfigStore {
 
   load(workspaceId: string): WorkspaceRuntimeConfig {
     const filePath = this.configPath(workspaceId);
-    try {
-      const data = fs.readFileSync(filePath, "utf8");
-      const raw = JSON.parse(data) as WorkspaceConfig;
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        return structuredClone(DEFAULT_WORKSPACE_CONFIG);
-      }
-      return resolveWorkspaceConfig(raw);
-    } catch {
-      return structuredClone(DEFAULT_WORKSPACE_CONFIG);
-    }
+    return readState(filePath, (value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw dataError(filePath);
+      return resolveWorkspaceConfig(value as WorkspaceConfig);
+    }) ?? structuredClone(DEFAULT_WORKSPACE_CONFIG);
   }
 
   save(workspaceId: string, config: WorkspaceConfig): void {
     const filePath = this.configPath(workspaceId);
+    this.load(workspaceId);
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = filePath + ".tmp";

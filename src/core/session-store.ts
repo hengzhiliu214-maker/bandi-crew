@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,16 +24,17 @@ export class SessionStore {
 
   load(runtime: AgentRuntimeKind, conversationId: string, agentId: string): SessionRecord | null {
     const filePath = this.filePath(runtime, conversationId, agentId);
-    try {
-      const data = fs.readFileSync(filePath, "utf8");
-      return JSON.parse(data) as SessionRecord;
-    } catch {
-      return null;
-    }
+    return readState(filePath, (value) => {
+      const session = value as SessionRecord;
+      if (session?.agentId !== agentId || session.runtime !== runtime || typeof session.sessionId !== "string"
+        || !session.sessionId) throw dataError(filePath);
+      return session;
+    }) ?? null;
   }
 
   save(runtime: AgentRuntimeKind, conversationId: string, agentId: string, record: SessionRecord): void {
     const filePath = this.filePath(runtime, conversationId, agentId);
+    this.load(runtime, conversationId, agentId);
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
 

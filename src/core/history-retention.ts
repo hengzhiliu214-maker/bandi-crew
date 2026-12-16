@@ -2,6 +2,7 @@ import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readManifest } from "./message-manifest.ts";
 import type { MessageManifest } from "./message-store.ts";
 import {
   ATTACHMENT_FILENAME_INDEX_FILE,
@@ -85,6 +86,15 @@ function cleanupMessageShards(
     if (activeKeys.has(conversationKey(workspaceId, conversationId))) continue;
     const messagesDir = path.join(dir, "messages");
     const shards = listFiles(messagesDir, ".ndjson").sort();
+    if (shards.length <= 2) continue;
+    let manifest: MessageManifest | undefined;
+    try {
+      manifest = readManifest(messagesDir);
+    } catch {
+      console.warn("[ORBIT_DATA] retention skipped: damaged manifest", messagesDir);
+      continue;
+    }
+    if (!manifest) continue;
     const keep = new Set(shards.slice(-2));
     let deletedHere = 0;
     for (const shard of shards) {
@@ -99,7 +109,7 @@ function cleanupMessageShards(
         // best effort retention
       }
     }
-    pruneMessageManifest(messagesDir);
+    if (deletedHere) pruneMessageManifest(messagesDir, manifest);
     // 消息分片被回收后，只有它引用过的附件就成了永久孤儿（此前没有任何
     // 回收路径）。仅在本会话确实删过分片时才做核对，避免启动时全量读取。
     if (deletedHere > 0) {
@@ -123,6 +133,7 @@ function reclaimOrphanAttachments(conversationDir: string, cutoff: number): numb
   if (stored.length === 0) return 0;
 
   const referenced = referencedAttachmentIds(path.join(conversationDir, "messages"));
+  if (!referenced) return 0;
   let reclaimed = 0;
   for (const name of stored) {
     const id = storedNameAttachmentId(name);
@@ -145,26 +156,31 @@ function reclaimOrphanAttachments(conversationDir: string, cutoff: number): numb
   return reclaimed;
 }
 
-function referencedAttachmentIds(messagesDir: string): Set<string> {
+function referencedAttachmentIds(messagesDir: string): Set<string> | null {
   const ids = new Set<string>();
-  for (const shard of listFiles(messagesDir, ".ndjson")) {
+  let shards: string[];
+  try {
+    shards = fs.readdirSync(messagesDir).filter((name) => name.endsWith(".ndjson"));
+  } catch {
+    return null;
+  }
+  for (const shard of shards) {
     let content: string;
     try {
       content = fs.readFileSync(path.join(messagesDir, shard), "utf8");
     } catch {
-      continue;
+      return null;
     }
     for (const line of content.split(/\r?\n/)) {
       if (line.trim().length === 0) continue;
       try {
         const message = JSON.parse(line) as { attachments?: Array<{ id?: unknown }> };
         for (const attachment of message.attachments ?? []) {
-          if (attachment && typeof attachment.id === "string" && attachment.id) {
-            ids.add(attachment.id);
-          }
+          if (!attachment || typeof attachment.id !== "string" || !attachment.id) return null;
+          ids.add(attachment.id);
         }
       } catch {
-        // 截断/损坏行按缺失处理，与 readShard 一致
+        return null; // Missing references are not proof of orphanhood.
       }
     }
   }
@@ -216,11 +232,10 @@ function cleanupTranscriptSegments(transcriptsDir: string, cutoff: number, activ
   return deleted;
 }
 
-function pruneMessageManifest(messagesDir: string): void {
+function pruneMessageManifest(messagesDir: string, manifest: MessageManifest): void {
   const manifestPath = path.join(messagesDir, "manifest.json");
   try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as MessageManifest;
-    const existing = new Set(listFiles(messagesDir, ".ndjson"));
+    const existing = new Set(fs.readdirSync(messagesDir));
     const nextManifest: MessageManifest = {
       ...manifest,
       shards: (manifest.shards ?? []).filter((shard) => existing.has(shard.name)),
@@ -229,7 +244,7 @@ function pruneMessageManifest(messagesDir: string): void {
     fs.writeFileSync(tmp, JSON.stringify(nextManifest, null, 2) + os.EOL);
     fs.renameSync(tmp, manifestPath);
   } catch {
-    // missing or malformed manifest; cleanup can continue without blocking startup
+    console.warn("[ORBIT_DATA] retention manifest update failed", messagesDir);
   }
 }
 
@@ -237,6 +252,7 @@ function* eachConversationDir(root: string): Generator<{ workspaceId: string; co
   for (const workspaceId of listDirs(root)) {
     const workspaceDir = path.join(root, workspaceId);
     for (const conversationId of listDirs(workspaceDir)) {
+      if (conversationId === "default") continue; // unresolved legacy migration
       yield { workspaceId, conversationId, dir: path.join(workspaceDir, conversationId) };
     }
   }
@@ -246,7 +262,7 @@ function listDirs(dir: string): string[] {
   try {
     return fs.readdirSync(dir).filter((entry) => {
       try {
-        return fs.statSync(path.join(dir, entry)).isDirectory();
+        return fs.lstatSync(path.join(dir, entry)).isDirectory();
       } catch {
         return false;
       }

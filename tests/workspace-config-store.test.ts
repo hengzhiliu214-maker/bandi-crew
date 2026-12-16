@@ -112,31 +112,31 @@ test("different workspaces have independent configs", () => {
   }
 });
 
-test("load handles corrupted JSON gracefully", () => {
+test("load reports corrupted JSON without replacing it", () => {
   const dir = tempDir();
   try {
     const store = new WorkspaceConfigStore(dir);
     const filePath = path.join(dir, "workspaces", "ws1", "config.json");
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, "not valid json{{{");
-    const config = store.load("ws1");
-    assert.equal(config.systemPrompt, "");
-    assert.deepEqual(config.rules, []);
+    assert.throws(() => store.load("ws1"), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(filePath, "utf8"), "not valid json{{{");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("load handles valid JSON that is not an object", () => {
+test("rejects non-object JSON on load and save", () => {
   const dir = tempDir();
   try {
     const store = new WorkspaceConfigStore(dir);
     const filePath = path.join(dir, "workspaces", "ws1", "config.json");
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(["array", "not", "object"]));
-    const config = store.load("ws1");
-    assert.equal(config.systemPrompt, "");
-    assert.deepEqual(config.rules, []);
+    const raw = JSON.stringify(["array", "not", "object"]);
+    fs.writeFileSync(filePath, raw);
+    assert.throws(() => store.load("ws1"), /ORBIT_DATA/);
+    assert.throws(() => store.save("ws1", {}), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(filePath, "utf8"), raw);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -96,6 +96,43 @@ page, and are not written to `~/.orbit`. After a page refresh the reply card
 restores the final body, plan, ordered process narration, and compact tool-group
 summaries without restoring raw tool details.
 
+## Single writer and damaged data
+
+The server takes an exclusive `.orbit-writer.lock` in the resolved data root
+before writable startup, including migration, observation snapshots and cleanup.
+Changing the port or using a path alias does not bypass it. An occupied port
+does not authorize stopping another process. Only matching owners release the
+lock on exit. After a crash, check the lock's host, PID, start time and token,
+stop all launchers and confirm no writer remains before moving the stale lock
+aside. A timeout alone is not proof. Older builds do not honor this lock.
+
+Legacy migration logs each move or retained source. Only empty source directories
+are removed. Resolve conflicts manually before retrying. A missing state file
+can initialize a store; malformed critical files instead raise `ORBIT_DATA`.
+Keep the original and compare against a verified offline copy. An invalid
+message index, missing/unlisted shard, duplicate ID or ambiguous legacy copy
+blocks writable recovery. A missing index can be rebuilt from intact shards
+alone. Partially damaged shards expose readable rows, preserve bad line bytes
+on edits, and block new IDs pending repair. Retention skips incomplete manifests.
+
+## Verified offline copy (source checkout)
+
+With all instances stopped, use explicit paths to create and restore into
+**new**, separate directories. Example with a disposable data root:
+
+```bash
+node --import tsx scripts/data-snapshot.ts create /tmp/orbit-source /tmp/orbit-snapshot
+node --import tsx scripts/data-snapshot.ts restore /tmp/orbit-snapshot /tmp/orbit-check
+```
+
+The script checks SHA-256 and file inventory before publishing the directory.
+It copies Orbit workspace, conversation, legacy channel, control, transcript,
+ACP session and root configuration state, not the actual project directories.
+It excludes drafts, writer locks, temporary files and common authentication
+filenames. Symlinks in the selected tree are rejected. This is a local copy
+of user data, not a sanitized export or a semantic repair. Verify conversations,
+attachments and pending decisions in the restored root before switching.
+
 ## Back Up Data
 
 Stop Orbit before copying the data directory so message shards, transcripts,

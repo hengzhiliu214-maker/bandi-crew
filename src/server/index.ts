@@ -67,7 +67,7 @@ import { resolveSlashSendTarget } from "../core/native-commands.ts";
 import { ConversationContext } from "./conversation-context.ts";
 import { DefaultAgentOperationRegistry } from "./default-agent-operations.ts";
 import { probeAgentCommands } from "./command-probe.ts";
-import { findPortOwners, isOrbitPortOwner, stopPortOwner } from "./port-recovery.ts";
+import { ownDataRoot, readState, dataError } from "../core/data-safety.ts";
 import { readJson, RequestBodyTooLargeError } from "./read-json.ts";
 import {
   resolveTargetIds as resolveTargetDetails,
@@ -113,6 +113,14 @@ function toActiveConversation(conversation: Conversation | {
 }
 const execFileAsync = promisify(execFile);
 
+// Ownership precedes every writable singleton, recovery, sampling and retention.
+try {
+  process.env.ORBIT_DATA_ROOT = ownDataRoot(resolveOrbitDataRoot());
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
+
 // --- Shared singletons ---
 const eventBus = new EventBus();
 
@@ -133,7 +141,6 @@ const attachmentStore = new AttachmentStore(resolveOrbitDataRoot());
 
 // --- Runtime availability ---
 const PROBE_INTERVAL_MS = Number(process.env.ORBIT_RUNTIME_PROBE_INTERVAL_MS ?? 60000);
-const START_RETRY_DELAY_MS = 500;
 const AUTO_PORT_RETRY_LIMIT = 10;
 const SHUTDOWN_FORCE_EXIT_MS = 2000;
 let runtimeAvailability: Map<string, RuntimeProbeResult> = new Map();
@@ -497,11 +504,11 @@ type LastActive = { workspaceId: string; conversationId: string };
 const lastActivePath = path.join(resolveOrbitDataRoot(), "last-active.json");
 
 function loadLastActive(): LastActive | null {
-  try {
-    return JSON.parse(fs.readFileSync(lastActivePath, "utf8")) as LastActive;
-  } catch {
-    return null;
-  }
+  return readState(lastActivePath, (value) => {
+    const last = value as LastActive;
+    if (typeof last?.workspaceId !== "string" || typeof last.conversationId !== "string") throw dataError(lastActivePath);
+    return last;
+  }) ?? null;
 }
 
 function saveLastActive(workspaceId: string, conversationId: string): void {
@@ -2573,33 +2580,10 @@ async function startServerWithRecovery(): Promise<void> {
     if (!isAddressInUseError(error)) {
       throw error;
     }
-    // A launchd job must never take over a port owned by another instance.
-    if (process.env.ORBIT_STRICT_PORT === "1") process.exit(1);
-    const recovered = await recoverOccupiedPort();
-    if (recovered) {
-      await wait(START_RETRY_DELAY_MS);
-      await retryRequestedPort();
-      return;
-    }
-    if (await tryFallbackPorts()) return;
+    // An occupied port conveys no authority to stop another data root's writer.
+    if (process.env.ORBIT_STRICT_PORT !== "1" && await tryFallbackPorts()) return;
     printPortInUseHelp();
     process.exit(1);
-  }
-}
-
-async function retryRequestedPort(): Promise<void> {
-  try {
-    await listenOnce(activePort);
-    logStarted();
-  } catch (retryError) {
-    if (isAddressInUseError(retryError) && await tryFallbackPorts()) {
-      return;
-    }
-    if (isAddressInUseError(retryError)) {
-      printPortInUseHelp();
-      process.exit(1);
-    }
-    throw retryError;
   }
 }
 
@@ -2643,42 +2627,18 @@ function listenOnce(port: number): Promise<void> {
   });
 }
 
-async function recoverOccupiedPort(): Promise<boolean> {
-  const owners = await findPortOwners(activePort);
-  const orbitOwners = owners.filter((owner) => owner.pid !== process.pid && isOrbitPortOwner(owner));
-  if (orbitOwners.length === 0) {
-    return false;
-  }
-
-  for (const owner of orbitOwners) {
-    try {
-      console.warn(`[orbit] 检测到上一次 Orbit 进程仍占用端口 ${activePort}，正在自动关闭旧进程（PID ${owner.pid}）...`);
-      await stopPortOwner(owner);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[orbit] 自动关闭旧 Orbit 进程失败（PID ${owner.pid}）：${message}`);
-      return false;
-    }
-  }
-  return true;
-}
-
 function isAddressInUseError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === "EADDRINUSE";
 }
 
 function printPortInUseHelp(): void {
-  console.error(`[orbit] 启动失败：端口 ${requestedPort} 到 ${requestedPort + AUTO_PORT_RETRY_LIMIT} 都已被占用。`);
+  console.error(`[orbit] 启动失败：端口 ${requestedPort} 已被占用。`);
   console.error("[orbit] 请先关闭正在运行的 Orbit 窗口或占用该端口的程序，然后重新执行 orbit。");
   console.error(`[orbit] 如果你需要临时换一个端口，可以执行：set ORBIT_PORT=4318 && orbit`);
 }
 
 function logStarted(): void {
   console.log(`[orbit] Orbit 已启动。请在浏览器中打开：http://localhost:${activePort}`);
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // --- Helpers ---

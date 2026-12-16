@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readState, dataError, fileVersion } from "./data-safety.ts";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { SeatDeliveryReceipt } from "../shared/types.ts";
@@ -95,6 +96,7 @@ export class DispatchRegistry {
     | { kind: "pending"; settled: Promise<DispatchReceipt> }
     | { kind: "conflict"; operationId: string }
     | { kind: "owner"; settle: (receipt: DispatchReceipt) => void } {
+    this.checkGeneration();
     const key = this.key(workspaceId, idempotencyKey);
     const existing = this.entries.get(key);
     if (existing) {
@@ -129,6 +131,7 @@ export class DispatchRegistry {
 
   private persist(): void {
     if (!this.filePath) return;
+    this.checkGeneration();
     // **必须连同原始幂等键一起落盘**：恢复时若不还原键，重启后同键查询
     // 会落空，于是同一次派活被重复执行（跨重启幂等失效）。
     const payload = {
@@ -139,32 +142,45 @@ export class DispatchRegistry {
     const temp = `${this.filePath}.tmp`;
     writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
     renameSync(temp, this.filePath);
+    this.generation = fileVersion(this.filePath);
+  }
+
+  private generation?: string;
+
+  private checkGeneration(): void {
+    if (this.filePath && fileVersion(this.filePath) !== this.generation) throw dataError(this.filePath);
   }
 
   private restore(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    try {
-      const raw = JSON.parse(readFileSync(this.filePath, "utf8")) as {
+    const file = this.filePath;
+    if (!file) return;
+    this.generation = fileVersion(file);
+    readState(file, (value) => {
+      const raw = value as {
         schemaVersion?: number;
         entries?: Array<{ key?: unknown; receipt?: DispatchReceipt }>;
         // 兼容 v1：只有回执数组、无键。
         receipts?: DispatchReceipt[];
       };
-      for (const entry of raw.entries ?? []) {
-        if (typeof entry.key === "string" && entry.receipt?.operationId) {
+      if (raw.schemaVersion === 2 && Array.isArray(raw.entries) && raw.receipts === undefined) {
+        for (const entry of raw.entries) {
+          if (typeof entry.key !== "string" || !entry.key || this.entries.has(entry.key)
+            || !entry.receipt?.operationId || typeof entry.receipt.workspaceId !== "string"
+            || !entry.key.startsWith(entry.receipt.workspaceId + "\u0000")) throw dataError(file);
           this.entries.set(entry.key, entry.receipt);
         }
-      }
-      // v1 文件没有键信息，只能按 operationId 建索引保留可见性；
-      // 新写入一律用 v2，因此这条分支只影响升级前的历史文件。
-      for (const receipt of raw.receipts ?? []) {
-        if (receipt?.operationId) {
-          this.entries.set(`${receipt.workspaceId}\u0000ops:${receipt.operationId}`, receipt);
+      } else if ((raw.schemaVersion === 1 || raw.schemaVersion === undefined)
+        && Array.isArray(raw.receipts) && raw.entries === undefined) {
+        // v1 has no original idempotency keys.
+        for (const receipt of raw.receipts) {
+          const key = `${receipt.workspaceId}\u0000ops:${receipt.operationId}`;
+          if (!receipt?.operationId || this.entries.has(key)) throw dataError(file);
+          this.entries.set(key, receipt);
         }
+      } else {
+        throw dataError(file);
       }
-    } catch {
-      // 坏文件不影响启动。
-    }
+    });
   }
 }
 

@@ -2,100 +2,54 @@ import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import path from "node:path";
 
-const BASE_DIR = resolveOrbitDataRoot();
+type Move = { from: string; to: string; result: string };
 
-/**
- * One-time migration: flatten the hardcoded "default/" directory layer
- * and rename "channels/" to "conversations/".
- */
-export function migrateChannelLayer(): void {
-  // 1. Flatten "default/" in sessions
-  flattenDefaultDirs(path.join(BASE_DIR, "sessions"));
-
-  // 2. Flatten "default/" in transcripts
-  flattenDefaultDirs(path.join(BASE_DIR, "transcripts"));
-
-  // 3. Flatten "default/" in channels, then rename channels → conversations
-  flattenDefaultDirs(path.join(BASE_DIR, "channels"));
-  renameDir(path.join(BASE_DIR, "channels"), path.join(BASE_DIR, "conversations"));
-}
-
-function flattenDefaultDirs(parentDir: string): void {
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(parentDir);
-  } catch {
-    return;
-  }
-
-  for (const entry of entries) {
-    const entryPath = path.join(parentDir, entry);
-    if (!fs.statSync(entryPath).isDirectory()) continue;
-
-    // For sessions, there's a runtime subdirectory (e.g., "claude-code")
-    const subEntries = fs.readdirSync(entryPath);
-    for (const sub of subEntries) {
-      const subPath = path.join(entryPath, sub);
-      if (!fs.statSync(subPath).isDirectory()) continue;
-
-      const defaultDir = path.join(subPath, "default");
-      if (isDir(defaultDir)) {
-        moveChildrenUp(defaultDir, subPath);
-        rmDir(defaultDir);
+/** A failed move keeps its original path. Never move the parent over unresolved children. */
+export function migrateChannelLayer(): Move[] {
+  const root = resolveOrbitDataRoot();
+  const moves: Move[] = [];
+  function move(from: string, to: string): void {
+    let result = "moved";
+    if (fs.lstatSync(to, { throwIfNoEntry: false })) {
+      result = "conflict";
+    } else {
+      try {
+        fs.renameSync(from, to);
+      } catch (error) {
+        result = (error as NodeJS.ErrnoException).code ?? "failed";
       }
     }
+    const entry = { from: path.relative(root, from), to: path.relative(root, to), result };
+    moves.push(entry);
+    if (result !== "moved") console.warn("[orbit] migration retained source", entry);
+    else console.info("[orbit] migration", entry);
+  }
 
-    // Also check for a direct "default" child (e.g., channels/{wsId}/default/)
-    const directDefault = path.join(entryPath, "default");
-    if (isDir(directDefault)) {
-      moveChildrenUp(directDefault, entryPath);
-      rmDir(directDefault);
+  function flatten(dir: string): void {
+    const source = path.join(dir, "default");
+    if (!fs.lstatSync(source, { throwIfNoEntry: false })?.isDirectory()) return;
+    const start = moves.length;
+    for (const name of fs.readdirSync(source)) {
+      move(path.join(source, name), path.join(dir, name));
+    }
+    if (moves.slice(start).every((m) => m.result === "moved")) fs.rmdirSync(source);
+  }
+
+  for (const tree of ["sessions", "transcripts", "channels"]) {
+    const parent = path.join(root, tree);
+    if (!fs.lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const start = moves.length;
+    for (const ws of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (!ws.isDirectory()) continue;
+      const dir = path.join(parent, ws.name);
+      for (const child of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (child.isDirectory() && child.name !== "default") flatten(path.join(dir, child.name));
+      }
+      flatten(dir);
+    }
+    if (tree === "channels" && moves.slice(start).every((m) => m.result === "moved")) {
+      move(parent, path.join(root, "conversations"));
     }
   }
-}
-
-function moveChildrenUp(srcDir: string, destDir: string): void {
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(srcDir);
-  } catch {
-    return;
-  }
-
-  for (const entry of entries) {
-    const src = path.join(srcDir, entry);
-    const dest = path.join(destDir, entry);
-    if (fs.existsSync(dest)) continue;
-    try {
-      fs.renameSync(src, dest);
-    } catch {
-      // cross-device or other issue, skip
-    }
-  }
-}
-
-function renameDir(oldPath: string, newPath: string): void {
-  if (!isDir(oldPath)) return;
-  if (isDir(newPath)) return; // already migrated
-  try {
-    fs.renameSync(oldPath, newPath);
-  } catch {
-    // skip on failure
-  }
-}
-
-function isDir(p: string): boolean {
-  try {
-    return fs.statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function rmDir(p: string): void {
-  try {
-    fs.rmSync(p, { recursive: true, force: true });
-  } catch {
-    // best effort
-  }
+  return moves;
 }

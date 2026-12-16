@@ -1,3 +1,5 @@
+import { readManifest } from "./message-manifest.ts";
+import { readState, dataError, fileVersion } from "./data-safety.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -41,6 +43,11 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 export class MessageStore {
   private messages: ChatMessage[] = [];
   private nextId = 1;
+  private generation?: string;
+  private readonly versions = new Map<string, string | undefined>();
+  private readonly partial = new Set<string>();
+  private readonly damaged = new Set<string>();
+  private readonly historyOnly: boolean;
   private manifest: MessageManifest = { version: 1, nextId: 1, shards: [] };
   private readonly filePath?: string;
   private readonly recentShardCount: number;
@@ -50,6 +57,7 @@ export class MessageStore {
 
   constructor(filePath?: string, options: MessageStoreOptions = {}) {
     this.filePath = filePath;
+    this.historyOnly = !!options.historyRead;
     this.recentShardCount = Math.max(1, options.recentShardCount ?? DEFAULT_RECENT_SHARDS);
     this.now = options.now ?? (() => new Date());
     if (filePath) {
@@ -94,15 +102,17 @@ export class MessageStore {
   }
 
   append(message: NewChatMessage): ChatMessage {
-    const stored: ChatMessage = {
-      ...message,
-      id: this.createId(),
-      createdAt: this.now().toISOString(),
-    };
-
+    this.checkGeneration();
+    if (this.filePath && (this.damaged.size || !Number.isSafeInteger(this.nextId + 1))) throw dataError(this.manifestPath());
+    const createdAt = this.now().toISOString();
+    if (this.filePath) {
+      const name = shardNameFor(createdAt);
+      if (this.versions.get(name) !== fileVersion(this.shardPath(name))) throw dataError(this.shardPath(name));
+    }
+    const stored: ChatMessage = { ...message, id: this.createId(), createdAt };
+    this.saveMessage(stored);
     this.messages.push(stored);
     this.messages = sortMessages(this.messages);
-    this.saveMessage(stored);
     return stored;
   }
 
@@ -176,6 +186,7 @@ export class MessageStore {
 
   markAbandonedActiveRuns(): ChatMessage[] {
     const completedAt = this.now().toISOString();
+    this.checkGeneration();
     const allMessages = this.readAllMessages();
     const updatedMessages: ChatMessage[] = [];
     const abandoned: ChatMessage[] = [];
@@ -203,7 +214,18 @@ export class MessageStore {
     }
 
     if (abandoned.length > 0) {
-      this.writeAllMessages(updatedMessages);
+      if (this.filePath) {
+        // Keep records in their original shards, including legacy dates and malformed rows.
+        const byId = new Map(abandoned.map((row) => [row.id, row]));
+        for (const { name } of this.manifest.shards) {
+          const rows = this.readShard(name);
+          if (!rows.some((row) => byId.has(row.id))) continue;
+          if (!this.writeShard(name, rows.map((row) => byId.get(row.id) ?? row))) throw dataError(this.shardPath(name));
+        }
+        this.saveManifest();
+      } else {
+        this.messages = updatedMessages;
+      }
       this.load();
     }
 
@@ -298,9 +320,17 @@ export class MessageStore {
 
   private validateAndFixNextId(): void {
     if (!this.filePath || this.manifest.shards.length === 0) return;
+    const seen = new Set<string>();
     let maxId = 0;
     for (const shard of this.manifest.shards) {
-      for (const message of this.readShard(shard.name)) {
+      const rows = this.readShard(shard.name);
+      if (rows.length !== shard.count) {
+        this.damaged.add(shard.name);
+        console.warn("[ORBIT_DATA] message count mismatch", this.shardPath(shard.name));
+      }
+      for (const message of rows) {
+        if (seen.has(message.id)) throw dataError(this.shardPath(shard.name));
+        seen.add(message.id);
         const match = /^msg_(\d+)$/.exec(message.id);
         if (match) {
           maxId = Math.max(maxId, Number(match[1]));
@@ -308,7 +338,8 @@ export class MessageStore {
       }
     }
     const needed = maxId + 1;
-    if (this.nextId < needed) {
+    if (!Number.isSafeInteger(needed)) throw dataError(this.manifestPath());
+    if (!this.damaged.size && this.nextId < needed) {
       this.nextId = needed;
       this.manifest.nextId = needed;
       this.saveManifest();
@@ -317,45 +348,43 @@ export class MessageStore {
 
   private ensureMigrated(): void {
     if (!this.filePath) return;
-    if (fs.existsSync(this.manifestPath())) return;
+    this.generation = fileVersion(this.manifestPath());
+    if (this.generation !== undefined) return;
 
-    const legacy = this.loadLegacy();
-    if (legacy) {
-      const messages = sortMessages(legacy.messages ?? []);
-      this.nextId = legacy.nextId ?? nextIdFromMessages(messages);
-      this.manifest = { version: 1, nextId: this.nextId, shards: [] };
-      this.writeAllMessages(messages);
-      return;
-    }
-
-    if (fs.existsSync(this.shardDir())) {
+    const file = this.filePath;
+    if (fileVersion(this.shardDir()) !== undefined) {
+      // A stale legacy blob must never overwrite newer shards after index loss.
+      if (fileVersion(file) !== undefined) throw dataError(file);
       this.manifest = this.rebuildManifest();
+      if (!this.manifest.shards.length || this.damaged.size) throw dataError(this.shardDir());
+      this.nextId = this.manifest.nextId;
+      this.validateAndFixNextId();
       this.saveManifest();
       return;
     }
-
-    this.manifest = { version: 1, nextId: 1, shards: [] };
-  }
-
-  private loadLegacy(): PersistedData | null {
-    if (!this.filePath || !fs.existsSync(this.filePath)) return null;
-    try {
-      return JSON.parse(fs.readFileSync(this.filePath, "utf8")) as PersistedData;
-    } catch {
-      return null;
+    const legacy = readState(file, (value) => {
+      const data = value as PersistedData;
+      if (!Array.isArray(data?.messages) || !data.messages.every(isMessage)
+        || new Set(data.messages.map((m) => m.id)).size !== data.messages.length
+        || (data.nextId !== undefined && (!Number.isSafeInteger(data.nextId) || data.nextId < 1))) throw dataError(file);
+      return data;
+    });
+    if (legacy) {
+      this.nextId = Math.max(legacy.nextId ?? 1, nextIdFromMessages(legacy.messages));
+      if (!Number.isSafeInteger(this.nextId)) throw dataError(file);
+      this.manifest = { version: 1, nextId: this.nextId, shards: [] };
+      this.writeAllMessages(sortMessages(legacy.messages));
     }
   }
 
   private loadManifest(): MessageManifest {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.manifestPath(), "utf8")) as MessageManifest;
-      return {
-        version: 1,
-        nextId: parsed.nextId ?? nextIdFromMessages([]),
-        shards: sortShards(parsed.shards ?? []),
-      };
-    } catch {
-      return this.manifest;
+    const index = readManifest(this.shardDir());
+    return index ? { ...index, shards: sortShards(index.shards) } : this.manifest;
+  }
+
+  private checkGeneration(): void {
+    if (this.filePath && (this.historyOnly || this.generation !== fileVersion(this.manifestPath()))) {
+      throw dataError(this.manifestPath());
     }
   }
 
@@ -365,20 +394,26 @@ export class MessageStore {
     const shardPath = this.shardPath(shardName);
     try {
       fs.mkdirSync(path.dirname(shardPath), { recursive: true });
-      const line = JSON.stringify(message) + os.EOL;
+      const line = (this.partial.has(shardName) ? "\n" : "") + JSON.stringify(message) + os.EOL;
       fs.appendFileSync(shardPath, line);
+      this.partial.delete(shardName);
+      this.versions.set(shardName, fileVersion(shardPath));
       this.clearPersistenceWarning(shardPath);
       this.incrementShardMetadata(shardName, message, Buffer.byteLength(line));
       this.saveManifest();
     } catch (error) {
+      this.damaged.add(shardName);
       this.warnPersistenceFailure("message shard", shardPath, error);
+      throw error;
     }
   }
 
   private rewriteMessageShard(message: ChatMessage): void {
     if (!this.filePath) return;
+    this.checkGeneration();
     const shardName = this.findShardForMessage(message.id) ?? shardNameFor(message.createdAt);
     const messages = this.readShard(shardName).map((candidate) => (candidate.id === message.id ? message : candidate));
+    if (messages.length && !messages.some((row) => row.id === message.id)) throw dataError(this.shardPath(shardName));
     if (this.writeShard(shardName, sortMessages(messages))) {
       this.saveManifest();
     }
@@ -392,7 +427,7 @@ export class MessageStore {
     }
 
     for (const [shardName, shardMessages] of grouped) {
-      this.writeShard(shardName, sortMessages(shardMessages));
+      if (!this.writeShard(shardName, sortMessages(shardMessages))) throw dataError(this.shardPath(shardName));
     }
     this.saveManifest();
   }
@@ -411,10 +446,16 @@ export class MessageStore {
     try {
       fs.mkdirSync(path.dirname(shardPath), { recursive: true });
       const tmp = shardPath + ".tmp";
-      fs.writeFileSync(tmp, messages.map((message) => JSON.stringify(message)).join(os.EOL) + (messages.length ? os.EOL : ""));
+      // Keep unparseable records byte-for-byte, including invalid UTF-8 and a torn tail.
+      const body = Buffer.from(messages.map((message) => JSON.stringify(message) + os.EOL).join(""));
+      const bad: Buffer[] = [];
+      if (this.damaged.has(shardName)) this.readShard(shardName, bad);
+      fs.writeFileSync(tmp, Buffer.concat([body, ...bad]));
       if (!this.replaceFileWithRetry(tmp, shardPath, "message shard")) {
         return false;
       }
+      this.versions.set(shardName, fileVersion(shardPath));
+      this.partial.delete(shardName);
       this.upsertShardMetadata(shardName, messages);
       return true;
     } catch (error) {
@@ -496,27 +537,32 @@ export class MessageStore {
     return sortMessages(this.manifest.shards.flatMap((shard) => this.readShard(shard.name)));
   }
 
-  private readShard(shardName: string): ChatMessage[] {
-    let content: string;
-    try {
-      content = fs.readFileSync(this.shardPath(shardName), "utf8");
-    } catch {
-      return [];
-    }
-
-    // Parse line-by-line so a single truncated/corrupt line (e.g. after a
-    // crash mid-append) only drops that line instead of the whole shard.
+  private readShard(shardName: string, bad?: Buffer[]): ChatMessage[] {
+    const file = this.shardPath(shardName);
+    const bytes = fs.readFileSync(file);
+    this.versions.set(shardName, fileVersion(file));
     const messages: ChatMessage[] = [];
     let corruptLines = 0;
-    for (const line of content.split(/\r?\n/)) {
-      if (line.trim().length === 0) continue;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for (let start = 0; start < bytes.length;) {
+      const lf = bytes.indexOf(10, start);
+      const end = lf < 0 ? bytes.length : lf + 1;
+      if (lf < 0) this.partial.add(shardName);
+      const raw = bytes.subarray(start, end);
+      start = end;
       try {
-        messages.push(JSON.parse(line) as ChatMessage);
+        const line = decoder.decode(raw);
+        if (!line.trim()) continue;
+        const row = JSON.parse(line);
+        if (!isMessage(row)) throw dataError(file);
+        messages.push(row);
       } catch {
-        corruptLines += 1;
+        bad?.push(raw);
+        corruptLines++;
       }
     }
-    if (corruptLines > 0) {
+    if (corruptLines) {
+      this.damaged.add(shardName);
       this.warnCorruptShard(shardName, corruptLines);
     }
     return messages;
@@ -575,7 +621,7 @@ export class MessageStore {
     for (const entry of fs.readdirSync(this.shardDir())) {
       if (!entry.endsWith(".ndjson")) continue;
       const messages = sortMessages(this.readShard(entry));
-      if (messages.length === 0) continue;
+      if (messages.length === 0) throw dataError(this.shardPath(entry));
       shards.push({
         name: entry,
         firstCreatedAt: messages[0].createdAt,
@@ -598,9 +644,11 @@ export class MessageStore {
       fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
       const tmp = manifestPath + ".tmp";
       fs.writeFileSync(tmp, JSON.stringify(this.manifest, null, 2) + os.EOL);
-      this.replaceFileWithRetry(tmp, manifestPath, "message manifest");
+      if (!this.replaceFileWithRetry(tmp, manifestPath, "message manifest")) throw dataError(manifestPath);
+      this.generation = fileVersion(manifestPath);
     } catch (error) {
       this.warnPersistenceFailure("message manifest", manifestPath, error);
+      throw error;
     }
   }
 
@@ -667,6 +715,11 @@ export class MessageStore {
   private manifestPath(): string {
     return path.join(this.shardDir(), MANIFEST_FILE);
   }
+}
+
+function isMessage(value: unknown): value is ChatMessage {
+  const row = value as ChatMessage;
+  return typeof row?.id === "string" && !!row.id && typeof row.createdAt === "string";
 }
 
 function shardNameFor(createdAt: string): string {

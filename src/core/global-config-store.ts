@@ -1,3 +1,4 @@
+import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,19 +29,14 @@ export class GlobalConfigStore {
   }
 
   load(): GlobalRuntimeConfig {
-    try {
-      const data = fs.readFileSync(this.configPath, "utf8");
-      const raw = JSON.parse(data) as GlobalConfig;
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        return structuredClone(DEFAULT_GLOBAL_CONFIG);
-      }
-      return resolveGlobalConfig(raw);
-    } catch {
-      return structuredClone(DEFAULT_GLOBAL_CONFIG);
-    }
+    return readState(this.configPath, (value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw dataError(this.configPath);
+      return resolveGlobalConfig(value as GlobalConfig);
+    }) ?? structuredClone(DEFAULT_GLOBAL_CONFIG);
   }
 
   save(config: GlobalConfig): void {
+    this.load();
     const dir = path.dirname(this.configPath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = this.configPath + ".tmp";
