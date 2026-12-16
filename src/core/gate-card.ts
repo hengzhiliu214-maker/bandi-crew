@@ -1,4 +1,4 @@
-import { readState, dataError, fileVersion } from "./data-safety.ts";
+import { isTimestamp, readState, dataError, fileVersion } from "./data-safety.ts";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -161,6 +161,28 @@ export type CreateCardInput = {
 export const DEFAULT_ROUND_LIMIT = 3;
 export const DEFAULT_ADJACENCY_PROBE_LIMIT = 6;
 
+function quantity(value: unknown): value is number {
+  return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function validItems(items: AcceptanceItem[]): boolean {
+  return Array.isArray(items) && items.every(item => typeof item?.id === "string" && item.id.trim()
+    && typeof item.statement === "string" && typeof item.evidence === "string")
+    && new Set(items.map(item => item.id)).size === items.length;
+}
+
+function inScope(card: GateCard, ids: string[]): boolean {
+  return Array.isArray(ids) && ids.every(id => card.acceptance.items.some(item => item.id === id));
+}
+
+function validDecision(card: GateCard, decision: GateDecision): boolean {
+  return (decision?.kind === "approve-increment" || decision?.kind === "close-stage")
+    && (decision.extraRounds === undefined || quantity(decision.extraRounds))
+    && (decision.extraProbes === undefined || quantity(decision.extraProbes))
+    && (decision.recheckItems === undefined || inScope(card, decision.recheckItems))
+    && (decision.note === undefined || typeof decision.note === "string");
+}
+
 function validateCard(card: GateCard, file: string): void {
   const stage = card?.acceptance?.stage;
   if (typeof stage !== "string" || !stage.trim() || stage !== card.cardId
@@ -168,7 +190,44 @@ function validateCard(card: GateCard, file: string): void {
     || !Array.isArray(card.acceptance.items) || !Array.isArray(card.rounds) || !Array.isArray(card.findings)
     || !Array.isArray(card.decisions) || !Array.isArray(card.budget?.adjacencyUsed)
     || !Number.isSafeInteger(card.budget.roundLimit) || !Number.isSafeInteger(card.budget.adjacencyLimit)
-    || typeof card.createdAt !== "string") throw dataError(file);
+    || stage !== stage.trim() || !validItems(card.acceptance.items)
+    || !isTimestamp(card.createdAt) || !isTimestamp(card.updatedAt)
+    || ![card.grantedExtraRounds, card.grantedExtraProbes, card.budget.roundLimit,
+      card.budget.adjacencyLimit, roundLimit(card), probeLimit(card)].every(quantity)
+    || !inScope(card, card.recheckScope)
+    || !card.settledTriggers || typeof card.settledTriggers !== "object" || Array.isArray(card.settledTriggers)
+    || !Object.values(card.settledTriggers).every(quantity)
+    || card.rounds.some(r => !quantity(r?.round) || !Array.isArray(r.closed) || !Array.isArray(r.stillFailing))
+    || card.findings.some(f => !["P0", "P1", "P2"].includes(f?.suggestedLevel)
+      || !["open", "closed", "backlog"].includes(f.status))
+    || card.budget.adjacencyUsed.some(p => typeof p?.counted !== "boolean")) throw dataError(file);
+
+  let rounds = 0, probes = 0;
+  for (const record of card.decisions) {
+    if (!isTimestamp(record?.triggeredAt) || !Array.isArray(record.reasons) || !record.reasons.length
+      || record.reasons.some(r => !TRIGGER_CODES.includes(r?.code) || typeof r.detail !== "string")
+      || (record.acknowledgedAt !== undefined && !isTimestamp(record.acknowledgedAt))
+      || (record.decision === undefined) !== (record.decidedAt === undefined)) throw dataError(file);
+    if (record.decision !== undefined) {
+      if (!validDecision(card, record.decision) || !isTimestamp(record.decidedAt)) throw dataError(file);
+      if (record.decision.kind === "approve-increment") {
+        const { extraRounds = 0, extraProbes = 0 } = record.decision;
+        if (!extraRounds && !extraProbes) throw dataError(file);
+        rounds += extraRounds;
+        probes += extraProbes;
+      } else if (record !== card.decisions.at(-1)) throw dataError(file);
+    }
+  }
+  const last = card.decisions.at(-1);
+  const hasActivity = card.rounds.length + card.findings.length + card.budget.adjacencyUsed.length > 0;
+  const expected = !last ? "open" : !last.decision ? "decision_required"
+    : last.decision.kind === "close-stage" ? "closed" : "decided";
+  if (card.status !== expected || rounds !== card.grantedExtraRounds || probes !== card.grantedExtraProbes
+    || (card.status === "decided" && evaluateTriggers(card).length > 0)
+    || (card.status === "open" && (Object.keys(card.settledTriggers).length > 0
+      || (hasActivity && evaluateTriggers(card).length > 0)))) {
+    throw dataError(file);
+  }
 }
 
 /**
@@ -199,7 +258,7 @@ export class GateCardStore {
   }
 
   put(card: GateCard): void {
-    if (this.filePath) validateCard(card, this.filePath);
+    validateCard(card, this.filePath ?? "gate-cards");
     const next = new Map(this.cards);
     next.set(card.acceptance.stage, structuredClone(card));
     this.persist(next);
@@ -408,6 +467,11 @@ function computeTriggerCandidates(card: GateCard): Array<{ code: GateTriggerCode
  * 返回 `allowed:true` 时也必须仍然通过常规预检。
  */
 export function canContinue(card: GateCard): { allowed: boolean; reasonCode?: string; message?: string } {
+  try {
+    validateCard(card, "gate-cards");
+  } catch {
+    return { allowed: false, reasonCode: "GATE_INVALID", message: "阶段卡状态不一致，请核对" };
+  }
   if (card.status === "closed") {
     return { allowed: false, reasonCode: "STAGE_CLOSED", message: `阶段已关闭：${card.acceptance.stage}` };
   }
@@ -455,8 +519,12 @@ export class GateService {
   ) {}
 
   create(input: CreateCardInput): GateMutationResult {
-    if (!input.stage || !input.stage.trim()) {
+    if (typeof input.stage !== "string" || !input.stage.trim() || input.stage !== input.stage.trim()) {
       return { ok: false, reasonCode: "STAGE_REQUIRED", message: "stage 必填" };
+    }
+    if (!validItems(input.items) || (input.roundLimit !== undefined && !quantity(input.roundLimit))
+      || (input.adjacencyProbeLimit !== undefined && !quantity(input.adjacencyProbeLimit))) {
+      return { ok: false, reasonCode: "INVALID_CARD", message: "请核对验收项与非负整数额度" };
     }
     const card = this.store.create(input, this.now);
     return { ok: true, card };
@@ -487,6 +555,9 @@ export class GateService {
   ): GateMutationResult {
     const card = this.store.get(stage);
     if (!card) return { ok: false, reasonCode: "CARD_NOT_FOUND", message: `没有该阶段的卡：${stage}` };
+    if (!["P0", "P1", "P2"].includes(input.suggestedLevel)) {
+      return { ok: false, reasonCode: "INVALID_LEVEL", message: "发现级别必须为 P0、P1 或 P2" };
+    }
     if (card.findings.some((finding) => finding.id === input.id)) {
       return { ok: false, reasonCode: "FINDING_EXISTS", message: `发现已存在：${input.id}` };
     }
@@ -533,7 +604,7 @@ export class GateService {
     const card = this.store.get(stage);
     if (!card) return { ok: false, reasonCode: "CARD_NOT_FOUND", message: `没有该阶段的卡：${stage}` };
     const decision = card.decisions.at(-1);
-    if (!decision) return { ok: false, reasonCode: "NO_PENDING_DECISION", message: "该卡没有待决记录" };
+    if (!decision || card.status !== "decision_required") return { ok: false, reasonCode: "NO_PENDING_DECISION", message: "该卡没有待决记录" };
     if (decision.acknowledgedAt) {
       return { ok: false, reasonCode: "ALREADY_ACKNOWLEDGED", message: `已于 ${decision.acknowledgedAt} 签收` };
     }
@@ -553,6 +624,11 @@ export class GateService {
     if (!pending) return { ok: false, reasonCode: "NO_PENDING_DECISION", message: "该卡没有待决记录" };
     if (pending.decision) {
       return { ok: false, reasonCode: "ALREADY_DECIDED", message: `已于 ${pending.decidedAt} 裁定` };
+    }
+    if (card.status !== "decision_required" || !validDecision(card, decision)
+      || !quantity(roundLimit(card) + (decision.extraRounds ?? 0))
+      || !quantity(probeLimit(card) + (decision.extraProbes ?? 0))) {
+      return { ok: false, reasonCode: "INVALID_DECISION", message: "请核对裁定类型、非负整数增量及本卡复验项" };
     }
     if (decision.kind === "approve-increment") {
       const extraRounds = decision.extraRounds ?? 0;
@@ -602,12 +678,11 @@ export class GateService {
       this.store.put(card);
       return { ok: true, card };
     }
-    card.status = "decision_required";
-    card.updatedAt = this.now().toISOString();
-
     const last = card.decisions.at(-1);
     const alreadyPending = card.status === "decision_required" && last !== undefined && !last.decision;
     const isFirstPending = !alreadyPending;
+    card.status = "decision_required";
+    card.updatedAt = this.now().toISOString();
 
     // 当前应通知的 P0 发现 ID 集合（按发现 ID 逐个提醒）。
     const p0Ids = card.findings

@@ -37,6 +37,7 @@ export type ManagedRunStatus = "queued" | "running" | "cancelling" | "completed"
 export type RunOrigin = "user" | "agent" | "supervisor";
 
 export type ManagedRun = {
+  operationId?: string;
   id: string;
   agentId: AgentId;
   prompt: string;
@@ -167,6 +168,11 @@ export class RunManager {
     return this.createRun(agentId, prompt, sourceMessage, origin, {});
   }
 
+  enqueueDispatch(agentId: AgentId, prompt: string, source: ChatMessage, reservedRunId: string): ManagedRun {
+    if (!source.operationId || this.runs.has(reservedRunId)) throw new Error("Invalid dispatch reservation");
+    return this.createRun(agentId, prompt, source, "user", {}, reservedRunId);
+  }
+
   /**
    * 原生斜杠命令入队（issue #160）：命令文本就是发给 runtime 的 ACP prompt，
    * 不经过 buildPrompt 的上下文/历史组装，完成也不触发指派路由与监工；
@@ -182,8 +188,10 @@ export class RunManager {
     sourceMessage: ChatMessage,
     origin: RunOrigin | undefined,
     overrides: Pick<ManagedRun, "nativePrompt" | "suppressFollowupRouting">,
+    reservedRunId?: string,
   ): ManagedRun {
-    const runId = createRunId(agentId);
+    const runId = reservedRunId ?? createRunId(agentId);
+    const correlation = reservedRunId ? { operationId: sourceMessage.operationId } : {};
     const resolvedOrigin: RunOrigin = origin ?? (sourceMessage.kind === "system" ? "supervisor" : sourceMessage.kind === "agent" ? "agent" : "user");
     // Supervisor runs are triggered by ChannelWatchService (already rate-limited
     // via maxTriggers) and represent a fresh coordination check, so they start
@@ -195,6 +203,7 @@ export class RunManager {
     const now = new Date().toISOString();
 
     const agentMessage = this.options.messages.add({
+      ...correlation,
       kind: "agent",
       agentId,
       runId,
@@ -209,6 +218,7 @@ export class RunManager {
     this.publish({ type: "message.created", conversationId: this.options.conversationId, message: agentMessage });
 
     const run: ManagedRun = {
+      ...correlation,
       id: runId,
       agentId,
       prompt,
@@ -614,7 +624,8 @@ export class RunManager {
       this.markCancelled(run, "during execution", "运行已取消。");
       return;
     }
-    const errorSummary = summarizeRunError(error);
+    const errorSummary = terminalFailure?.reason === "send_unknown" && terminalFailure.message
+      ? terminalFailure.message : summarizeRunError(error);
     // 失败细分：输出守卫/路由上下文守卫 → intercepted；模型层报错 → model_error；
     // 其余运行时故障沿用 model_error 之外的通用失败（reason=runtime_failure）。
     // 结构化终态优先（异常路径上 runtime 已经说清了原因，例如 cyber_policy），

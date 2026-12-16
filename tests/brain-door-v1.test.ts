@@ -239,7 +239,7 @@ test("[D8] 预检不过 → blocked 且绝不创建 run", async () => {
   assert.ok(outcome.receipt.preflight?.failed.includes("requiredFiles"));
 });
 
-test("[D9] 派活抛错 → failed 且 runCreated=false", async () => {
+test("[D9] 派活边界后抛错 → unknown，不推断未创建", async () => {
   const dir = mkdtempSync(join(tmpdir(), "brain-disp-f-"));
   const registry = new DispatchRegistry(join(dir, "registry.json"));
   const deps = {
@@ -252,8 +252,8 @@ test("[D9] 派活抛错 → failed 且 runCreated=false", async () => {
   );
   assert.equal(outcome.kind, "ok");
   if (outcome.kind !== "ok") return;
-  assert.equal(outcome.receipt.status, "failed");
-  assert.equal(outcome.receipt.runCreated, false);
+  assert.equal(outcome.receipt.status, "unknown");
+  assert.equal(outcome.receipt.runCreated, null);
 });
 
 test("[D10] 工作区不存在 → failed（不创建 run）", async () => {

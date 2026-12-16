@@ -161,6 +161,8 @@ const oldMessage = (id: string, attachmentId: string) => JSON.stringify({
   attachments: [{ id: attachmentId, filename: `${attachmentId}.png` }],
 });
 
+// Keep this historical failure identity intact. The malformed rows currently
+// stop at shard removal (A), before orphan reclamation (B) can be assessed.
 test("cleanupHistory reclaims attachments orphaned by a deleted shard", () => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-retention-attach-"));
   try {
@@ -210,6 +212,7 @@ test("cleanupHistory reclaims attachments orphaned by a deleted shard", () => {
       activeConversations: [],
     });
 
+    // A: expired shard; B: orphaned attachment. Do not conflate failure sites.
     assert.equal(result.deletedMessageShards, 1, "the expired shard must be removed");
     assert.equal(result.deletedAttachments, 1, "only its orphaned attachment may be reclaimed");
     assert.equal(fs.existsSync(orphan), false, "the orphaned attachment must be deleted");

@@ -491,6 +491,7 @@ export function runAcp(
 
   // 本回合是否以「正常结算」结束：异常分支（prompt 抛错、无最终正文、守卫
   // 拒绝）不算，终态判定据此区分「运行时信号的正常答案」与「错误现场文本」。
+  let sendPhase: AgentRuntimeRunHandle["sendPhase"] = "setup";
   let turnCompletedCleanly = false;
   const turn = (async () => {
     let succeeded = false;
@@ -533,10 +534,10 @@ export function runAcp(
       acceptingUpdates = !forcedCancelled;
       let response: Awaited<ReturnType<AcpConnection["prompt"]>>;
       try {
-        response = await connection.prompt({
-          sessionId: activeSessionId,
-          prompt: buildPromptContent(options.prompt, options.attachments, initialized.agentCapabilities),
-        });
+        const prompt = buildPromptContent(options.prompt, options.attachments, initialized.agentCapabilities);
+        sendPhase = "prompt"; // Even a synchronous throw cannot prove non-delivery.
+        response = await connection.prompt({ sessionId: activeSessionId, prompt });
+        sendPhase = "response";
       } catch (error) {
         throw normalizePromptError(error, definition.displayName, options.attachments);
       }
@@ -618,6 +619,7 @@ export function runAcp(
   };
 
   return {
+    get sendPhase() { return sendPhase; },
     process: {
       kill: close,
       pid: connection.pid,

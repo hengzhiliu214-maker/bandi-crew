@@ -509,3 +509,24 @@ CodeBuddy exposes context compaction only as internal answer chunks flagged `_me
 - Add runtime adapters for other agent backends.
 - Add richer queue controls: retry, pause, and priority.
 - Add branch/PR workflow integration as a separate layer, not inside the runtime adapter.
+
+## Structured dispatch and delivery uncertainty
+
+Under the single data-root writer, the brain dispatch endpoint reserves a workspace/key
+before asynchronous preflight. It rechecks the stage and current seat synchronously
+before recording intent and creating a conversation, message or task. Acknowledgement
+does not authorize continuation. A business rejection is immutable; a new attempt
+uses a fresh key and can link to the rejected key with `retryOfKey`.
+
+Receipt schema 2 distinguishes `unavailable` (503, no new task), `unknown`
+(409, null creation flag) and `receipt_pending` (409, created, with run ID).
+The latter two are not retry instructions. Repeating the same key and digest
+waits for the owner or checks existing evidence; time never transfers ownership.
+After restart, only one matching parent/child pair with the reserved ID, operation,
+employee and post-enqueue seat receipt can repair an intent. Recovery reads
+complete shards without migrating history. A reservation alone proves nothing.
+
+ACP owns recovery during setup. The send phase advances **before** calling prompt.
+A legacy adapter can request one fresh attempt only with explicit evidence of a
+stale binding before send and no contrary activity. An ambiguous send is recorded
+as `send_unknown`; error text never authorizes replay or clearing the binding.

@@ -451,6 +451,7 @@ export type AgentActivityEvent =
     };
 
 export type ChatMessage = {
+  operationId?: string;
   id: string;
   /** Client-generated id used to make message retries idempotent per conversation. */
   clientMessageId?: string;

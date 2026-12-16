@@ -1,3 +1,4 @@
+import { reconcileDispatch } from "../core/dispatch-evidence.ts";
 import { modelRejection } from "../shared/model-policy.ts";
 import fs from "node:fs";
 import http from "node:http";
@@ -1165,15 +1166,25 @@ function initBrainDoor(): void {
       const created = conversationStore.create(workspaceId, name);
       return { id: created.id };
     },
-    dispatchRun: ({ workspaceId, conversationId, agentId, content, approvalMode }) => {
+    reconcile: (intent) => {
+      if (!workspaceStore.get(intent.workspaceId)) return;
+      return reconcileDispatch(intent, conversationStoreFor(intent.workspaceId).list(intent.workspaceId)
+        .map(({ id }) => ({ id, dir: workspaceStore.channelsDir(intent.workspaceId, id) })));
+    },
+    dispatchRun: ({ workspaceId, conversationId, agentId, content, approvalMode, operationId, reservedRunId }) => {
       const ctx = getOrCreateContext(workspaceId, conversationId);
       // 正门不解析 @ 文本：content 直接作为 prompt，agentId 显式给定。
       // 复用既有消息存储与 run 队列，因此回执/观察/账本全部沿用现有链路。
       const message = ctx.messages.add({
-        kind: "user", content, status: "sent", approvalMode,
-      } as Parameters<typeof ctx.messages.add>[0]);
+        kind: "user", content, status: "sent", approvalMode, operationId,
+      });
       eventBus.publish({ type: "message.created", conversationId, message });
-      const run = ctx.runManager.enqueue(agentId, content, message);
+      const run = ctx.runManager.enqueueDispatch(agentId, content, message, reservedRunId);
+      // A task row alone predates enqueue. Only a post-enqueue witness can
+      // repair an interrupted receipt after restart.
+      try {
+        ctx.messages.markSeatReceipts(message.id, [{ name: agentId, agentId, state: "dispatched", runId: run.id }]);
+      } catch { /* The run exists even if the redundant witness could not be saved. */ }
       return { runId: run.id };
     },
     observer: brainObserver,

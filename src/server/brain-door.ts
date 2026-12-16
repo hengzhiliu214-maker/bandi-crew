@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { brainEventsPath, BrainEventLog, StallReporter } from "../core/brain-event-log.ts";
 import { collectEvidence } from "../core/brain-evidence.ts";
-import { DispatchRegistry, dispatchRegistryPath, performDispatch, type DispatchRequest } from "../core/brain-dispatch.ts";
+import { DispatchRegistry, dispatchRegistryPath, performDispatch, type DispatchRequest, type DispatchReservation, type DispatchReceipt } from "../core/brain-dispatch.ts";
 import type { PreflightInput } from "../core/brain-preflight.ts";
 import { observerSnapshotPath, RunObserver } from "../core/run-observer.ts";
 import {
@@ -36,7 +36,8 @@ export type BrainDoorDeps = {
   /** 建会话（conversationId 为空时）。 */
   createConversation: (workspaceId: string, name: string) => { id: string };
   /** 派活：写用户消息 + 入队，返回 runId。不走 @ 解析。 */
-  dispatchRun: (args: {
+  reconcile?: (intent: DispatchReceipt) => { runId: string; conversationId: string } | undefined;
+  dispatchRun: (args: DispatchReservation & {
     workspaceId: string;
     conversationId: string;
     agentId: string;
@@ -106,11 +107,23 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       }
       const outcome = await performDispatch(body, {
         registry,
-        buildPreflight: async (request) => buildPreflight(deps, request, gateStore),
-        dispatch: async (request) => {
+        buildPreflight: async (request) => {
+          const input = currentFacts(deps, request, gateStore);
+          if ("error" in input) return input;
+          return { ...input, versions: await deps.versions(input.runtime?.kind ?? "") };
+        },
+        recheck: (request, input) => {
+          const current = currentFacts(deps, request, gateStore);
+          if ("error" in current) return current;
+          if (current.runtime?.kind !== input.runtime?.kind) return { error: "[GATE_SEAT_CHANGED] 席位运行时已变化" };
+          return { ...current, versions: input.versions };
+        },
+        reconcile: deps.reconcile,
+        dispatch: async (request, reservation) => {
           const conversationId = request.conversationId
             ?? deps.createConversation(request.workspaceId, titleFrom(request.content)).id;
           const { runId } = deps.dispatchRun({
+            ...reservation,
             workspaceId: request.workspaceId,
             conversationId,
             agentId: request.agentId,
@@ -136,6 +149,10 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
           // 闸门拒绝属于**约定的业务拒绝**（422），不是服务端错误（500）：
           //   - GATE_*：未裁定或增量用尽；
           //   - STAGE_CLOSED：阶段已关闭（P1-3：调用方不应按服务故障处理）。
+          if (receipt.status === "unknown" || receipt.status === "receipt_pending" || receipt.status === "unavailable") {
+            sendJson(res, receipt.status === "unavailable" ? 503 : 409, { ok: false, reasonCode: receipt.status.toUpperCase(), receipt });
+            return true;
+          }
           const reasonText = receipt.reason ?? "";
           const gateBlocked = receipt.status === "failed"
             && (reasonText.startsWith("[GATE_") || reasonText.startsWith("[STAGE_CLOSED]"));
@@ -221,6 +238,12 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
         return true;
       }
       const record = body as Record<string, unknown>;
+      if (typeof record.stage !== "string" || !Array.isArray(record.items)
+        || (record.roundLimit !== undefined && typeof record.roundLimit !== "number")
+        || (record.adjacencyProbeLimit !== undefined && typeof record.adjacencyProbeLimit !== "number")) {
+        sendJson(res, 400, { ok: false, message: "验收线或额度类型错误" });
+        return true;
+      }
       const result = gateService.create({
         stage: String(record.stage ?? ""),
         baseline: String(record.baseline ?? ""),
@@ -277,7 +300,7 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
           acceptanceItemId: record.acceptanceItemId === null || record.acceptanceItemId === undefined
             ? null
             : String(record.acceptanceItemId),
-          suggestedLevel: String(record.suggestedLevel ?? "P1") as FindingLevel,
+          suggestedLevel: record.suggestedLevel as FindingLevel,
           impact: String(record.impact ?? ""),
           evidence: String(record.evidence ?? ""),
         });
@@ -392,12 +415,12 @@ function sendGateResult(
   });
 }
 
-/** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 *//** 预检输入：把「席位 / runtime / 模型 / 文件 / 版本」五项事实组装好。 */
-async function buildPreflight(
+/** Read again after version discovery; no await between this check and intent + enqueue. */
+function currentFacts(
   deps: BrainDoorDeps,
   request: DispatchRequest,
   gateStore: GateCardStore,
-): Promise<PreflightInput | { error: string }> {
+): PreflightInput | { error: string } {
   const workspace = deps.getWorkspace(request.workspaceId);
   if (!workspace) return { error: "工作区不存在" };
   // 终止闸：显式关联阶段且该阶段未裁定时，**只拦这一阶段**的续派。
@@ -417,14 +440,14 @@ async function buildPreflight(
   const agents = deps.listAgents(request.workspaceId);
   const seat = agents.find((agent) => agent.id === request.agentId);
   const modelFacts = deps.modelFacts(request.workspaceId, request.agentId);
-  const versions = await deps.versions(seat?.runtime ?? "");
+
   return {
     seat: seat ? { agentId: seat.id, enabled: seat.enabled } : null,
     runtime: seat ? { kind: seat.runtime, available: deps.runtimeAvailable(seat.runtime) } : null,
     model: modelFacts,
     requiredFiles: request.requiredFiles ?? [],
     workspacePath: workspace.path,
-    versions,
+    versions: {},
   };
 }
 

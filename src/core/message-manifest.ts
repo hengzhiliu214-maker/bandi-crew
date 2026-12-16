@@ -59,13 +59,15 @@ export function readShardFile(file: string) {
 }
 
 /** Call with a freshly read manifest, before the first mutation of a conversation. */
-export function assertComplete(dir: string, manifest: MessageManifest): void {
+export function assertComplete(dir: string, manifest: MessageManifest, visit?: (row: ChatMessage) => void): void {
   const seen = new Set<string>();
   for (const shard of manifest.shards) {
     const file = path.join(dir, shard.name);
     const { messages, corruptLines } = readShardFile(file);
     if (corruptLines || messages.length !== shard.count) throw dataError(file);
-    for (const { id } of messages) {
+    for (const row of messages) {
+      const { id } = row;
+      visit?.(row);
       if (seen.has(id)) throw dataError(file);
       seen.add(id);
       const match = /^msg_(\d+)$/.exec(id);

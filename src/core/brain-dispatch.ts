@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readState, dataError, fileVersion } from "./data-safety.ts";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,16 +19,19 @@ export type DispatchRequest = {
   agentId: string;
   content: string;
   idempotencyKey: string;
+  retryOfKey?: string;
   requiredFiles?: string[];
   approvalMode?: "ask" | "full-access";
   /** 显式关联终止闸阶段：该阶段未裁定时，预检拒派下一轮。 */
   stage?: string;
 };
 
-export type DispatchReceiptStatus = "accepted" | "blocked" | "dispatched" | "failed";
+export type DispatchReceiptStatus = "accepted" | "blocked" | "dispatched" | "failed" | "unknown" | "receipt_pending" | "unavailable";
 
 export type DispatchReceipt = {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  retryOfKey?: string;
+  reservedRunId?: string;
   /** 幂等键作用域内的稳定操作号。 */
   operationId: string;
   status: DispatchReceiptStatus;
@@ -45,15 +49,23 @@ export type DispatchReceipt = {
   seatReceipt?: SeatDeliveryReceipt;
   runId?: string;
   /** 明确 false 表示未创建任何 run。 */
-  runCreated: boolean;
+  runCreated: boolean | null;
 };
 
 function validateReceipt(row: DispatchReceipt | undefined, file: string): asserts row is DispatchReceipt {
-  if (row?.schemaVersion !== 1 || ![row.operationId, row.workspaceId, row.agentId, row.requestDigest, row.createdAt]
+  if ((row?.schemaVersion !== 1 && row?.schemaVersion !== 2) || ![row.operationId, row.workspaceId, row.agentId, row.requestDigest, row.createdAt]
     .every(value => typeof value === "string" && value.trim())
     || (row.conversationId !== null && typeof row.conversationId !== "string")
-    || !["accepted", "blocked", "dispatched", "failed"].includes(row.status)
-    || typeof row.runCreated !== "boolean") throw dataError(file);
+    || (row.retryOfKey !== undefined && !asNonEmptyString(row.retryOfKey))
+    || (row.reservedRunId !== undefined && !asNonEmptyString(row.reservedRunId))) throw dataError(file);
+  if (row.schemaVersion === 2 && row.status === "unknown") {
+    if (row.runCreated !== null || !row.reservedRunId || row.runId || row.seatReceipt) throw dataError(file);
+    return;
+  }
+  if (!["accepted", "blocked", "dispatched", "failed"].includes(row.status)
+    || typeof row.runCreated !== "boolean"
+    || (row.status === "dispatched" && (!row.runCreated || !asNonEmptyString(row.runId)))
+    || (["failed", "blocked"].includes(row.status) && row.runCreated)) throw dataError(file);
 }
 
 export type DispatchOutcome =
@@ -74,7 +86,8 @@ export function dispatchRegistryPath(baseDir: string): string {
  * 作用域为 workspaceId + idempotencyKey（第一版单客户端，不再叠加客户端身份）。
  */
 export class DispatchRegistry {
-  private readonly entries = new Map<string, DispatchReceipt>();
+  private readonly unconfirmed = new Map<string, DispatchReceipt>();
+  private entries = new Map<string, DispatchReceipt>();
   /** 在途占位：同键同摘要的并发请求共享这一份结果。 */
   private readonly inflight = new Map<string, { digest: string; settled: Promise<DispatchReceipt> }>();
 
@@ -87,13 +100,14 @@ export class DispatchRegistry {
   }
 
   get(workspaceId: string, idempotencyKey: string): DispatchReceipt | undefined {
-    return this.entries.get(this.key(workspaceId, idempotencyKey));
+    const key = this.key(workspaceId, idempotencyKey);
+    return structuredClone(this.unconfirmed.get(key) ?? this.entries.get(key));
   }
 
   /**
    * 原子占位：同键同摘要的并发请求共享同一个在途结果。
    *
-   * 三种返回：
+   * 四种返回：
    *   - `done`：已有最终回执，直接返回；
    *   - `pending`：同摘要在途，等 `settled`；
    *   - `owner`：本次成为持有者，后续必须调用 `settle`；
@@ -106,17 +120,20 @@ export class DispatchRegistry {
     | { kind: "owner"; settle: (receipt: DispatchReceipt) => void } {
     this.checkGeneration();
     const key = this.key(workspaceId, idempotencyKey);
-    const existing = this.entries.get(key);
-    if (existing) {
-      return existing.requestDigest === digest
-        ? { kind: "done", receipt: existing }
-        : { kind: "conflict", operationId: existing.operationId };
-    }
     const inflight = this.inflight.get(key);
     if (inflight) {
       return inflight.digest === digest
         ? { kind: "pending", settled: inflight.settled }
         : { kind: "conflict", operationId: `op-${simpleHash(`${workspaceId}|${idempotencyKey}|${inflight.digest}`)}` };
+    }
+    const op = `op-${simpleHash(`${workspaceId}|${idempotencyKey}|${digest}`)}`;
+    const legacy = this.entries.get(this.key(workspaceId, "ops:" + op));
+    const existing = this.unconfirmed.get(key) ?? this.entries.get(key)
+      ?? (legacy?.operationId === op ? legacy : undefined);
+    if (existing) {
+      return existing.requestDigest === digest
+        ? { kind: "done", receipt: structuredClone(existing) }
+        : { kind: "conflict", operationId: existing.operationId };
     }
     let resolve!: (receipt: DispatchReceipt) => void;
     const settled = new Promise<DispatchReceipt>((done) => { resolve = done; });
@@ -124,9 +141,8 @@ export class DispatchRegistry {
     return {
       kind: "owner",
       settle: (receipt) => {
+        if (receipt.status === "receipt_pending") this.unconfirmed.set(key, structuredClone(receipt));
         this.inflight.delete(key);
-        this.entries.set(key, receipt);
-        this.persist();
         resolve(receipt);
       },
     };
@@ -134,18 +150,28 @@ export class DispatchRegistry {
 
   put(receipt: DispatchReceipt, idempotencyKey: string): void {
     if (this.filePath) validateReceipt(receipt, this.filePath);
-    this.entries.set(this.key(receipt.workspaceId, idempotencyKey), receipt);
-    this.persist();
+    const key = this.key(receipt.workspaceId, idempotencyKey);
+    const previous = this.entries.get(key);
+    if (previous && (previous.status !== "unknown" || receipt.status !== "dispatched"
+      || previous.operationId !== receipt.operationId || previous.requestDigest !== receipt.requestDigest
+      || previous.agentId !== receipt.agentId || previous.reservedRunId !== receipt.reservedRunId)) {
+      throw dataError(this.filePath ?? REGISTRY_FILE);
+    }
+    const next = new Map(this.entries);
+    next.set(key, structuredClone(receipt));
+    this.persist(next);
+    this.entries = next;
+    this.unconfirmed.delete(key);
   }
 
-  private persist(): void {
+  private persist(next: Map<string, DispatchReceipt>): void {
     if (!this.filePath) return;
     this.checkGeneration();
     // **必须连同原始幂等键一起落盘**：恢复时若不还原键，重启后同键查询
     // 会落空，于是同一次派活被重复执行（跨重启幂等失效）。
     const payload = {
       schemaVersion: 2,
-      entries: [...this.entries.entries()].map(([key, receipt]) => ({ key, receipt })),
+      entries: [...next.entries()].map(([key, receipt]) => ({ key, receipt })),
     };
     for (const { key, receipt } of payload.entries) {
       validateReceipt(receipt, this.filePath);
@@ -208,6 +234,7 @@ export function requestDigestOf(request: DispatchRequest): string {
     requiredFiles: [...(request.requiredFiles ?? [])].sort(),
     approvalMode: request.approvalMode ?? "ask",
     stage: request.stage ?? "",
+    ...(request.retryOfKey ? { retryOfKey: request.retryOfKey } : {}),
   };
   // 用 JSON 稳定序列化 + 简单哈希，避免引入额外依赖。
   return simpleHash(JSON.stringify(normalized));
@@ -230,7 +257,7 @@ export function validateDispatchRequest(raw: unknown): { ok: true; request: Disp
   if (typeof raw !== "object" || raw === null) return { ok: false, reason: "请求体必须是对象" };
   const record = raw as Record<string, unknown>;
   const workspaceId = asNonEmptyString(record.workspaceId);
-  if (!workspaceId) return { ok: false, reason: "workspaceId 必填" };
+  if (!workspaceId || workspaceId.includes("\0")) return { ok: false, reason: "workspaceId 必填" };
   const agentId = asNonEmptyString(record.agentId);
   if (!agentId) return { ok: false, reason: "agentId 必填" };
   const content = asNonEmptyString(record.content);
@@ -239,6 +266,11 @@ export function validateDispatchRequest(raw: unknown): { ok: true; request: Disp
   const idempotencyKey = asNonEmptyString(record.idempotencyKey);
   if (!idempotencyKey) return { ok: false, reason: "idempotencyKey 必填" };
   if (idempotencyKey.length > 200) return { ok: false, reason: "idempotencyKey 超过 200 字符上限" };
+
+  const retryOfKey = asNonEmptyString(record.retryOfKey);
+  if (record.retryOfKey !== undefined && (!retryOfKey || retryOfKey === idempotencyKey || retryOfKey.length > 200)) {
+    return { ok: false, reason: "重试须关联原键并使用新键" };
+  }
 
   const conversationIdRaw = record.conversationId;
   const conversationId: string | null = conversationIdRaw === undefined || conversationIdRaw === null
@@ -273,6 +305,7 @@ export function validateDispatchRequest(raw: unknown): { ok: true; request: Disp
       agentId,
       content,
       idempotencyKey,
+      ...(retryOfKey ? { retryOfKey } : {}),
       ...(requiredFiles.length > 0 ? { requiredFiles } : {}),
       ...(approvalModeRaw !== undefined ? { approvalMode: approvalModeRaw as "ask" | "full-access" } : {}),
       ...(stage !== null ? { stage } : {}),
@@ -286,6 +319,8 @@ function asNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+export type DispatchReservation = { operationId: string; reservedRunId: string };
+
 /**
  * 执行正门派活。
  *
@@ -298,8 +333,11 @@ export async function performDispatch(
     registry: DispatchRegistry;
     /** 组装预检输入（由调用方提供 workspace/seat/runtime/model 事实）。 */
     buildPreflight: (request: DispatchRequest) => Promise<PreflightInput | { error: string }>;
+    /** Synchronous commit check, after all asynchronous preflight work. */
+    recheck?: (request: DispatchRequest, input: PreflightInput) => PreflightInput | { error: string };
+    reconcile?: (intent: DispatchReceipt) => { runId: string; conversationId: string } | undefined;
     /** 通过预检后才调用；负责建会话 + 派活，返回 runId 与 conversationId。 */
-    dispatch: (request: DispatchRequest) => Promise<{ runId: string; conversationId: string }>;
+    dispatch: (request: DispatchRequest, reservation: DispatchReservation) => Promise<{ runId: string; conversationId: string }>;
     now?: () => Date;
   },
 ): Promise<DispatchOutcome> {
@@ -314,71 +352,88 @@ export async function performDispatch(
   // 于是各做一次预检、各派一次活（P0-1）。必须先原子占位，后来者共享同一
   // 在途结果；占位落定后再换成最终回执。
   const digest = requestDigestOf(request);
-  const slot = deps.registry.begin(request.workspaceId, request.idempotencyKey, digest);
+  const key = request.idempotencyKey;
+  if (request.retryOfKey) {
+    const previous = deps.registry.get(request.workspaceId, request.retryOfKey);
+    // Legacy failed receipts can be false negatives following a save failure.
+    if (!previous || previous.runCreated !== false
+      || !(previous.status === "blocked" || (previous.status === "failed" && previous.schemaVersion === 2))) {
+      return { kind: "invalid", reason: "只能关联同工作区已明确拒绝的派活" };
+    }
+  }
+  const operationId = `op-${simpleHash(`${request.workspaceId}|${key}|${digest}`)}`;
+  const base = {
+    schemaVersion: 2 as const, operationId, requestDigest: digest,
+    workspaceId: request.workspaceId, agentId: request.agentId,
+    conversationId: request.conversationId ?? null, createdAt: now().toISOString(),
+    ...(request.retryOfKey ? { retryOfKey: request.retryOfKey } : {}),
+  };
+  const slot = deps.registry.begin(request.workspaceId, key, digest);
   if (slot.kind === "conflict") {
     return { kind: "conflict", reason: "相同 idempotencyKey 但请求内容不同", existingOperationId: slot.operationId };
   }
-  if (slot.kind === "pending") {
-    // 同摘要已经在途：等它的最终回执，不再预检、不再派活。
-    const receipt = await slot.settled;
-    return { kind: "ok", receipt };
-  }
-  if (slot.kind === "done") {
-    return { kind: "ok", receipt: slot.receipt };
-  }
+  if (slot.kind === "pending") return { kind: "ok", receipt: await slot.settled };
 
-  const operationId = `op-${simpleHash(`${request.workspaceId}|${request.idempotencyKey}|${digest}`)}`;
-  const base: Omit<DispatchReceipt, "status" | "runCreated"> = {
-    schemaVersion: 1,
-    operationId,
-    requestDigest: digest,
-    workspaceId: request.workspaceId,
-    conversationId: request.conversationId ?? null,
-    agentId: request.agentId,
-    createdAt: now().toISOString(),
-  };
-
-  // 落定：把最终回执写进同一占位，唤醒所有在途等待者。
-  const settle = (receipt: DispatchReceipt): DispatchOutcome => {
-    slot.settle(receipt);
-    return { kind: "ok", receipt };
-  };
-
-  // 2) 预检：任一不过 → blocked，不创建 run。
-  let preflightInput: Awaited<ReturnType<typeof deps.buildPreflight>>;
-  try {
-    preflightInput = await deps.buildPreflight(request);
-  } catch (error) {
-    return settle({ ...base, status: "failed", reason: error instanceof Error ? error.message : String(error), runCreated: false });
-  }
-  if ("error" in preflightInput) {
-    return settle({ ...base, status: "failed", reason: preflightInput.error, runCreated: false });
-  }
-  const preflight = runPreflight(preflightInput);
-  if (!preflight.ok) {
-    return settle({ ...base, status: "blocked", preflight, runCreated: false });
-  }
-
-  // 3) 派活
-  try {
-    const result = await deps.dispatch(request);
+  // Only this transition confirms creation. A failed replacement leaves the
+  // durable intent in place; never run the dispatch error path from here.
+  function confirm(intent: DispatchReceipt, result: { runId: string; conversationId: string }): DispatchReceipt {
     const receipt: DispatchReceipt = {
-      ...base,
-      conversationId: result.conversationId,
-      status: "dispatched",
-      runCreated: true,
-      runId: result.runId,
+      ...intent, status: "dispatched", runCreated: true, runId: result.runId, conversationId: result.conversationId,
       seatReceipt: { name: request.agentId, agentId: request.agentId, state: "dispatched", runId: result.runId },
     };
-    return settle(receipt);
-  } catch (error) {
-    const receipt: DispatchReceipt = {
-      ...base,
-      status: "failed",
-      reason: error instanceof Error ? error.message : String(error),
-      runCreated: false,
-      seatReceipt: { name: request.agentId, agentId: request.agentId, state: "not_delivered", reason: "派活失败" },
-    };
-    return settle(receipt);
+    delete receipt.reason;
+    try {
+      deps.registry.put(receipt, key);
+      return receipt;
+    } catch {
+      return { ...receipt, status: "receipt_pending", reason: "已创建任务，回执保存待核；请勿重派" };
+    }
   }
+
+  if (slot.kind === "done") {
+    const receipt = slot.receipt;
+    if (receipt.status === "receipt_pending" && receipt.runId && receipt.conversationId) {
+      return { kind: "ok", receipt: confirm(receipt, { runId: receipt.runId, conversationId: receipt.conversationId }) };
+    }
+    if (receipt.status === "unknown") {
+      try {
+        const match = deps.reconcile?.(receipt);
+        if (match && match.runId === receipt.reservedRunId) return { kind: "ok", receipt: confirm(receipt, match) };
+      } catch { /* Damaged or missing evidence is not proof of non-delivery. */ }
+    }
+    return { kind: "ok", receipt };
+  }
+
+  // Until durable intent, infrastructure failure has no dispatch effects
+  // and is not an immutable business refusal.
+  let receipt: DispatchReceipt = {
+    ...base, status: "unavailable", runCreated: false, reason: "预检或登记不可用，未创建任务",
+  };
+  try {
+    const initial = await deps.buildPreflight(request);
+    const input = "error" in initial ? initial : deps.recheck?.(request, initial) ?? initial;
+    const preflight = "error" in input ? undefined : runPreflight(input);
+    if ("error" in input || !preflight?.ok) {
+      const rejection: DispatchReceipt = "error" in input
+        ? { ...base, status: "failed", reason: input.error, runCreated: false }
+        : { ...base, status: "blocked", preflight, runCreated: false };
+      deps.registry.put(rejection, key);
+      receipt = rejection;
+    } else {
+      const reservedRunId = `run_${request.agentId}_${randomUUID()}`;
+      const intent: DispatchReceipt = {
+        ...base, status: "unknown", reservedRunId, runCreated: null, reason: "任务是否创建待核；请勿重派",
+      };
+      deps.registry.put(intent, key);
+      receipt = intent;
+      const result = await deps.dispatch(request, { operationId, reservedRunId });
+      receipt = confirm(intent, result);
+    }
+  } catch {
+    // Preserve the last proven state (pre-effect or intent); never save a
+    // negative receipt for an exception after the side-effect boundary.
+  } finally {
+    slot.settle(receipt);
+  }
+  return { kind: "ok", receipt };
 }

@@ -8,7 +8,7 @@ import { AgentConfigStore } from "../src/core/agent-config-store.ts";
 import { ConversationStore } from "../src/core/conversation-store.ts";
 import { WorkspaceStore } from "../src/core/workspace-store.ts";
 import { MessageStore } from "../src/core/message-store.ts";
-import { GateCardStore } from "../src/core/gate-card.ts";
+import { GateCardStore, GateService } from "../src/core/gate-card.ts";
 import { DispatchRegistry } from "../src/core/brain-dispatch.ts";
 import { RunObserver } from "../src/core/run-observer.ts";
 import { BrainEventLog } from "../src/core/brain-event-log.ts";
@@ -169,15 +169,13 @@ test("recovery preserves bad lines alongside interrupted runs", (t) => {
 test("failed gate replacement leaves memory and disk at the pending decision", (t) => {
   const file = join(sandbox(t), "cards.json");
   const cards = new GateCardStore(file);
-  const card = cards.create({ stage: "s", baseline: "b", items: [] });
-  card.status = "decision_required";
-  cards.put(card);
-  const next = cards.get("s")!;
-  next.status = "decided";
+  const service = new GateService(cards);
+  cards.create({ stage: "s", baseline: "b", items: [], roundLimit: 1 });
+  service.recordRound("s", { candidate: "v", closed: [], stillFailing: [] });
   const rename = t.mock.method(fs, "renameSync", () => { throw new Error("injected"); });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => cards.put(next), /injected/);
+    assert.throws(() => service.decide("s", { kind: "approve-increment", extraRounds: 1 }), /injected/);
   } finally {
     rename.mock.restore();
     syncBuiltinESMExports();

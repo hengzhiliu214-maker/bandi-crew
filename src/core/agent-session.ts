@@ -22,7 +22,7 @@ import { containsPrivateRoutingContext, sanitizeAgentVisibleReply } from "./agen
 import type { DeliveryGuardResult } from "./run-outcome.ts";
 import { isCleanFinalAnswer } from "./claude-output-detector.ts";
 import { EventBus } from "./event-bus.ts";
-import type { SessionRecord, SessionStore } from "./session-store.ts";
+import type { SessionStore } from "./session-store.ts";
 
 /**
  * 协议字段：schema/请求结构里的类型与路由元数据，永远不参与正文替换
@@ -703,17 +703,7 @@ export class AgentSession {
       this.options.runtime.kind, this.options.conversationId, this.id,
     );
 
-    return this.executeRun(runId, prompt, runIndex, existingSession?.sessionId ?? undefined, attachments, approvalMode)
-      .catch((error: unknown) => {
-        if (this.isResumeFailure(error, existingSession)) {
-          this.options.sessionStore.clear(
-            this.options.runtime.kind, this.options.conversationId, this.id,
-          );
-          return this.executeRun(runId, prompt, runIndex, undefined, attachments, approvalMode);
-        }
-
-        throw error;
-      });
+    return this.executeRun(runId, prompt, runIndex, existingSession?.sessionId ?? undefined, attachments, approvalMode);
   }
 
   stop(): void {
@@ -822,31 +812,6 @@ export class AgentSession {
     return true;
   }
 
-  private isResumeFailure(
-    error: unknown,
-    session: SessionRecord | null,
-  ): session is SessionRecord {
-    if (!session) return false;
-
-    const message = error instanceof Error ? error.message : String(error);
-    const lower = message.toLowerCase();
-
-    return (
-      lower.includes("session not found") ||
-      lower.includes("session expired") ||
-      lower.includes("could not resume") ||
-      lower.includes("invalid session") ||
-      lower.includes("no conversation found") ||
-      (
-        lower.includes("failed to deserialize the json body") &&
-        lower.includes("messages[") &&
-        lower.includes(".role") &&
-        lower.includes("unknown variant") &&
-        lower.includes("system")
-      )
-    );
-  }
-
   private executeRun(
     runId: string,
     prompt: string,
@@ -883,6 +848,7 @@ export class AgentSession {
       }
     };
 
+    let observedEffect = false;
     const handle = this.options.runtime.run({
       agentId: this.id,
       poolKey: `${this.options.conversationId}:${this.id}`,
@@ -924,19 +890,23 @@ export class AgentSession {
           ...(info.messageId ? { messageId: info.messageId } : {}),
         });
       },
-      requestPermission: (request) => this.requestPermission(runId, request),
+      requestPermission: (request) => { observedEffect = true; return this.requestPermission(runId, request); },
       notePermissionRawInput: (requestId, rawInput) => {
         // 只用于重发时的重新判定，不进入任何对外事件。
         this.permissionRawInputs.set(`${runId}:${requestId}`, rawInput);
       },
-      requestElicitation: (request) => this.requestElicitation(runId, request),
+      requestElicitation: (request) => { observedEffect = true; return this.requestElicitation(runId, request); },
       // 本轮已产生正文的快照：交互请求在运行中途发出，源头据此脱敏。
       producedAnswerText: () => this.producedBodyText(),
       // 逐片段提供：ACP 侧清洗必须按消息边界匹配，不能用拼接后的整串。
       producedAnswerFragments: () => this.producedBodyFragments(),
       // 交互请求前把延迟的正文记进快照（只记不输出）。
-      noteProducedAnswerText: (text, messageId) => this.recordProducedOutput(text, messageId),
+      noteProducedAnswerText: (text, messageId) => {
+        observedEffect = true;
+        this.recordProducedOutput(text, messageId);
+      },
       onOutput: (text, messageId, hints) => {
+        if (!hints?.diagnostic) observedEffect = true;
         // 诊断不是正文：单独收集，绝不追加进正文组。
         if (hints?.diagnostic) {
           this.producedDiagnostics.push(text);
@@ -955,6 +925,7 @@ export class AgentSession {
         streamingChunks.push(text);
       },
       onActivity: (activity) => {
+        observedEffect = true;
         // 过程说明也是正文的一部分（真实形态：说明在前、正式正文在后）。
         // 归档时两者都要拦，不能只记正式正文。
         if (activity.type === "process.text") {
@@ -1076,7 +1047,7 @@ export class AgentSession {
         this.settlePendingElicitations(runId, { action: "cancel" });
         // 异常结算同样释放审批原始输入缓存：本轮已经结束，不再有重发机会。
         this.permissionRawInputs.clear();
-        const cancellationRequested = this.activeRun?.runId === runId && this.activeRun.cancellationRequested === true;
+        const cancellationRequested = this.activeRun?.runId !== runId || this.activeRun.cancellationRequested === true;
         this.activeRun = null;
 
         // 异常分支同样要归档本轮已产生的正文：抛错后重试时，上一轮正文的
@@ -1101,6 +1072,19 @@ export class AgentSession {
         if (failure) {
           throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
             terminalFailure: failure,
+          });
+        }
+        if (cancellationRequested || isAgentRunCancelledError(error)) throw error;
+        const phase = handle.sendPhase;
+        if (phase === "stale_before_send" && !observedEffect && !sessionId && resumeSessionId) {
+          this.options.sessionStore.clear(this.options.runtime.kind, this.options.conversationId, this.id);
+          return this.executeRun(runId, prompt, runIndex, undefined, attachments, approvalMode);
+        }
+        if (phase === "prompt" || phase === undefined || (phase !== "response" && observedEffect)) {
+          const message = "发送结果未知，任务可能已执行，请核对后再决定是否重派。";
+          // Preserve the exception for callers; settlement publishes only the structured message.
+          throw Object.assign(error instanceof Error && Object.isExtensible(error) ? error : new Error(String(error)), {
+            terminalFailure: { reason: "send_unknown", message, category: "aborted" },
           });
         }
         throw error;

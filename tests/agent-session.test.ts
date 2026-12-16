@@ -282,6 +282,7 @@ test("resume failure clears stale session and retries without resume", async () 
           pid: 12345,
           interrupt() {},
         },
+        sendPhase: calls.length === 1 ? "stale_before_send" : "response",
         result: calls.length === 1
           ? Promise.reject(new Error("No conversation found with session ID: bad-session"))
           : Promise.resolve("clean final"),
@@ -373,6 +374,7 @@ test("session restore retry carries the same attachment list", async () => {
       calls.push(options);
       return {
         process: { kill() {}, pid: 12345, interrupt() {} },
+        sendPhase: calls.length === 1 ? "stale_before_send" : "response",
         result: calls.length === 1
           ? Promise.reject(new Error("session not found: stale-session"))
           : Promise.resolve("clean final"),
@@ -428,6 +430,7 @@ test("Claude API deserialize failure clears stale resume session and retries wit
           pid: 12345,
           interrupt() {},
         },
+        sendPhase: calls.length === 1 ? "stale_before_send" : "response",
         result: calls.length === 1
           ? Promise.reject(new Error("unknown API Error: 400 Failed to deserialize the JSON body into the target type: messages[1].role: unknown variant `system`, expected `user` or `assistant` at line 1 column 15698"))
           : Promise.resolve("clean final"),

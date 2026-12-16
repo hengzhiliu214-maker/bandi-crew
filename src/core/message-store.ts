@@ -353,6 +353,7 @@ export class MessageStore {
     if (fileVersion(this.shardDir()) !== undefined) {
       // A stale legacy blob must never overwrite newer shards after index loss.
       if (fileVersion(file) !== undefined) throw dataError(file);
+      if (this.isEmptyShardDirectory()) return;
       this.manifest = this.rebuildManifest();
       if (!this.manifest.shards.length || this.damaged.size) throw dataError(this.shardDir());
       this.nextId = this.manifest.nextId;
@@ -375,6 +376,11 @@ export class MessageStore {
     return index ? { ...index, shards: sortShards(index.shards) } : this.manifest;
   }
 
+  private isEmptyShardDirectory(): boolean {
+    const dir = this.shardDir();
+    return fs.lstatSync(dir).isDirectory() && fs.readdirSync(dir).length === 0;
+  }
+
   private checkWritable(): void {
     if (!this.filePath) return;
     const dir = this.shardDir();
@@ -383,7 +389,7 @@ export class MessageStore {
     }
     if (this.generation === undefined) {
       // A new store may have been opened before another writer left orphan shards.
-      if (fileVersion(dir) !== undefined || fileVersion(this.filePath) !== undefined) throw dataError(dir);
+      if ((fileVersion(dir) !== undefined && !this.isEmptyShardDirectory()) || fileVersion(this.filePath) !== undefined) throw dataError(dir);
       return;
     }
     const disk = readManifest(dir);
