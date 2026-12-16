@@ -619,6 +619,7 @@ export function runAcp(
   };
 
   return {
+    get promptCalls(): 0 | 1 { return sendPhase === "setup" ? 0 : 1; },
     get sendPhase() { return sendPhase; },
     process: {
       kill: close,

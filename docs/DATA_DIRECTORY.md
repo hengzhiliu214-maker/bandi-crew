@@ -223,3 +223,21 @@ checklist:
   stuck after restart.
 - Deleting a workspace or conversation removes only the intended Orbit data and
   does not delete the source repository.
+
+## Observation and service diagnostics
+
+The LaunchAgent sets `ORBIT_SERVICE_LOG=1`. The server writes only time,
+process ID and a fixed diagnostic code to `service-logs/orbit.ndjson`
+under the selected data root. There are two rotated files (.1 and .2);
+each file has a 1 MiB limit. Raw stdout, stderr, prompts, error text and
+environment data are not copied into these files. This is separate from
+conversation history and the event ledger. Existing installed agents keep
+their old settings until replaced.
+
+In `control/v1`, the observer snapshot marks interrupted work unknown at
+restart, subject to the same 24-hour and record-count retention as other
+terminal observations. The append-only event ledger uses the same sequence
+decoder for reads and allocation. A torn record with a complete numeric
+field reserves its slot; an ambiguous, repeated, descending or unsafe
+sequence blocks further allocation without rewriting history. Readers
+report bad lines. A service-log rotation never rotates this ledger.

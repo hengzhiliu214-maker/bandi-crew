@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { fileVersion } from "./data-safety.ts";
 import { dirname, join } from "node:path";
 
 /**
@@ -13,6 +14,7 @@ export type BrainEventKind =
   | "run.completed"
   | "run.failed"
   | "run.cancelled"
+  | "run.long_tool"
   | "run.stalled"
   | "run.recovered"
   | "permission.requested"
@@ -32,6 +34,9 @@ export type BrainEvent = {
   runId: string;
   /** 受控摘要，绝不包含正文。 */
   reasonCode?: string;
+  promptCalls?: 0 | 1;
+  bindingChanged?: boolean;
+  decisionIndex?: number;
   /** 该事件首次被计入账本的依据（观察器采样/运行时终态）。 */
   source: "runtime" | "observer";
 };
@@ -48,10 +53,39 @@ export type ReadResult = {
   empty: boolean;
 };
 
-function parseEvent(line: string): BrainEvent {
-  const event = JSON.parse(line) as BrainEvent;
-  if (!Number.isSafeInteger(event?.sequence) || event.sequence < 1) throw new Error("Invalid log sequence");
-  return event;
+type EventInput = Omit<BrainEvent, "schemaVersion" | "sequence" | "eventId">;
+
+// Read and allocation share one interpretation. JSON.parse alone discards
+// duplicate keys. Accept only the writer's canonical positive decimal token.
+function scan(content: string, collect: boolean) {
+  const events: BrainEvent[] = [];
+  let high = 0, badLines = 0, ambiguous = false;
+  for (const line of content.split("\n")) {
+    if (!line.trim()) continue;
+    let event: BrainEvent | undefined;
+    try { event = JSON.parse(line); } catch { /* preserve the broken line */ }
+    const labels = line.includes("\\u")
+      ? [...line.matchAll(/"(?:\\.|[^"\\])*"\s*:/g)].filter(match => {
+          try { return JSON.parse(match[0].slice(0, -1)) === "sequence"; } catch { return false; }
+        })
+      : [...line.matchAll(/"sequence"\s*:/g)];
+    const label = labels.length === 1 ? labels[0] : undefined;
+    const token = label ? /^\s*([1-9]\d*)\s*(?=[,}])/.exec(line.slice(label.index! + label[0].length)) : null;
+    const n = Number(token?.[1]);
+    if (Number.isSafeInteger(n) && n > high && event?.sequence === n) {
+      high = n;
+      if (collect) events.push(event);
+      continue;
+    }
+    badLines++;
+    // A torn record with a complete numeric token reserves that slot.
+    // A missing field consumes one slot. Never guess around an ambiguous id.
+    if (labels.length || event?.sequence !== undefined || /"sequence"\s*:/.test(line)) {
+      if (event !== undefined || !Number.isSafeInteger(n) || n <= high) ambiguous = true;
+    }
+    high = Math.max(high + 1, Number.isSafeInteger(n) ? n : 0);
+  }
+  return { events, high, badLines, ambiguous };
 }
 
 const FILE_NAME = "brain-events.ndjson";
@@ -69,42 +103,76 @@ export class BrainEventLog {
   private sequence = 0;
   private separateTail = false;
 
+  private generation?: string;
+  private loaded = false;
+  private blocked = false;
+  private readonly pending: EventInput[] = [];
+  private failures = 0;
+  private overflow = 0;
+  private badLines = 0;
+
   constructor(private readonly filePath: string) {
-    this.sequence = this.lastSequence();
+    try { this.load(); } catch { /* read failure: retry before any append */ }
   }
 
-  private lastSequence(): number {
-    if (!existsSync(this.filePath)) return 0;
-    let last = 0;
-    const content = readFileSync(this.filePath, "utf8");
+  private load(): void {
+    const version = fileVersion(this.filePath);
+    const content = version ? readFileSync(this.filePath, "utf8") : "";
+    const state = scan(content, false);
+    this.generation = version;
+    this.sequence = Math.max(this.sequence, state.high);
+    this.badLines = state.badLines;
+    this.blocked = state.ambiguous;
     this.separateTail = !!content && !content.endsWith("\n");
-    for (const line of content.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        last = Math.max(last, parseEvent(line).sequence);
-      } catch {
-        // Preserve an interrupted record and reserve at least one sequence slot.
-        const partial = /"sequence"\s*:\s*(\d+)/.exec(line);
-        last = Math.max(last + 1, Number(partial?.[1] ?? 0));
-      }
-    }
-    return last;
+    this.loaded = true;
   }
 
-  append(event: Omit<BrainEvent, "schemaVersion" | "sequence" | "eventId">): BrainEvent {
-    if (!Number.isSafeInteger(this.sequence + 1)) throw new Error("ORBIT_DATA: invalid event sequence");
-    this.sequence += 1;
-    const record: BrainEvent = {
-      schemaVersion: 1,
-      sequence: this.sequence,
-      eventId: `be-${this.sequence}`,
-      ...event,
-    };
+  health() {
+    return { pending: this.pending.length, failures: this.failures, overflow: this.overflow,
+      badLines: this.badLines, blocked: !this.loaded || this.blocked || !Number.isSafeInteger(this.sequence + 1) };
+  }
+
+  // Runtime, gate and monitor use the same bounded FIFO. State changes are
+  // acknowledged on enqueue, not on a failed write; retries cannot overtake.
+  record(event: EventInput): boolean {
+    if (this.pending.length >= 4096) {
+      this.overflow++;
+      return false;
+    }
+    this.pending.push(event);
+    if (this.pending.length === 1) this.flush();
+    return true;
+  }
+
+  flush(): void {
+    if (!this.loaded && !this.pending.length) {
+      try { this.load(); } catch { this.failures++; }
+    }
+    while (this.pending.length) {
+      try { this.append(this.pending[0]!); }
+      catch { this.failures++; return; }
+      this.pending.shift();
+    }
+  }
+
+  append(event: EventInput): BrainEvent {
+    if (!this.loaded) this.load();
+    if (this.blocked || fileVersion(this.filePath) !== this.generation || !Number.isSafeInteger(this.sequence + 1)) {
+      throw new Error("ORBIT_DATA: invalid or changed event sequence");
+    }
+    const sequence = this.sequence + 1;
+    const record: BrainEvent = { ...event, schemaVersion: 1, sequence, eventId: `be-${sequence}` };
     mkdirSync(dirname(this.filePath), { recursive: true });
     const prefix = this.separateTail ? "\n" : "";
-    this.separateTail = true; // a failed append may itself have written a partial line
-    appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, "utf8");
-    this.separateTail = false;
+    try {
+      appendFileSync(this.filePath, `${prefix}${JSON.stringify(record)}\n`, "utf8");
+      this.sequence = sequence;
+      this.separateTail = false;
+      this.generation = fileVersion(this.filePath);
+    } catch (error) {
+      this.loaded = false; // a partial write needs a new scan and separator
+      throw error;
+    }
     return record;
   }
 
@@ -119,16 +187,7 @@ export class BrainEventLog {
     if (!existsSync(this.filePath)) {
       return { events: [], nextSince: null, nextSequence: null, badLines: 0, empty: true };
     }
-    const all: BrainEvent[] = [];
-    let badLines = 0;
-    for (const line of readFileSync(this.filePath, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        all.push(parseEvent(line));
-      } catch {
-        badLines += 1;
-      }
-    }
+    const { events: all, badLines } = scan(readFileSync(this.filePath, "utf8"), true);
     // 游标下限：数字 → 直接当 sequence；ISO 字符串 → 换算成"最后一条 <= 该时间"的 sequence。
     let afterSequence = 0;
     if (typeof since === "number" && Number.isFinite(since)) {
@@ -176,8 +235,7 @@ export class StallReporter {
     runId: string; workspaceId: string; conversationId: string; agentId: string; idleSeconds: number | null;
   }): boolean {
     if (this.stalled.has(row.runId)) return false;
-    this.stalled.add(row.runId);
-    this.log.append({
+    if (!this.log.record({
       kind: "run.stalled",
       occurredAt: new Date(this.now()).toISOString(),
       workspaceId: row.workspaceId,
@@ -186,7 +244,8 @@ export class StallReporter {
       runId: row.runId,
       reasonCode: row.idleSeconds !== null ? `no_progress_${row.idleSeconds}s` : "no_progress",
       source: "observer",
-    });
+    })) return false;
+    this.stalled.add(row.runId);
     return true;
   }
 
@@ -202,8 +261,8 @@ export class StallReporter {
 
   /** 该 run 已不再卡住（重新有进展或已终态）：发一次恢复事件。 */
   noteRecovered(row: { runId: string; workspaceId: string; conversationId: string; agentId: string }): boolean {
-    if (!this.stalled.delete(row.runId)) return false;
-    this.log.append({
+    if (!this.stalled.has(row.runId)) return false;
+    if (!this.log.record({
       kind: "run.recovered",
       occurredAt: new Date(this.now()).toISOString(),
       workspaceId: row.workspaceId,
@@ -211,7 +270,8 @@ export class StallReporter {
       agentId: row.agentId,
       runId: row.runId,
       source: "observer",
-    });
+    })) return false;
+    this.stalled.delete(row.runId);
     return true;
   }
 }

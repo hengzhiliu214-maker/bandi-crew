@@ -350,7 +350,13 @@ export type MessageRouteState = "unprocessed" | "ignored" | "routed" | "blocked"
  */
 export type RunOutcome = "ok" | "model_error" | "intercepted" | "empty_reply" | "aborted";
 
-export type RunOutcomeDetail = {
+export type SendFacts = {
+  /** Observed ACP prompt invocations, not a delivery acknowledgement. */
+  promptCalls?: 0 | 1;
+  bindingChanged?: boolean;
+};
+
+export type RunOutcomeDetail = SendFacts & {
   outcome: RunOutcome;
   /** 面向用户的原因摘要（模型错误原文摘要、被拦截说明等）。 */
   message?: string;
@@ -497,7 +503,7 @@ export type ChatMessage = {
  * `last_agent_message: null`，而落盘的过程区里只留了一段普通说明，
  * 读侧重放因此判成了 ok。终态必须由运行时自己交出来，不能靠猜正文。
  */
-export type RunTerminalFailure = {
+export type RunTerminalFailure = SendFacts & {
   /** 结构化错误码，例如 `cyber_policy`、`model_not_supported`。 */
   reason: string;
   /** 面向用户的原文/摘要。 */
@@ -833,6 +839,9 @@ export type RuntimeEvent =
   | { type: "run.completed"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; resultMessageId: string; suppressFollowupRouting?: boolean }
   | {
       type: "run.failed";
+      reasonCode?: "send_unknown" | "before_send";
+      promptCalls?: 0 | 1;
+      bindingChanged?: boolean;
       workspaceId?: string;
       conversationId: string;
       agentId: AgentId;

@@ -83,6 +83,7 @@ import { buildFilePreview, buildRawPreviewHeaders, previewRoots, readRawPreview 
 import { QuotaCache } from "./quota-cache.ts";
 import { isLoopbackHostHeader } from "./request-host.ts";
 import { createBrainDoor, type BrainDoor } from "./brain-door.ts";
+import { ServiceLog } from "./service-log.ts";
 import { BrainEventLog, brainEventsPath } from "../core/brain-event-log.ts";
 import { readVersionFacts } from "../core/brain-version.ts";
 import { resolveOrbitDataRoot } from "../core/orbit-data-root.ts";
@@ -121,6 +122,11 @@ try {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 }
+
+// The LaunchAgent opts into an allowlisted rotating sink, not raw stdio.
+const serviceLog = process.env.ORBIT_SERVICE_LOG === "1" ? new ServiceLog(resolveOrbitDataRoot()) : undefined;
+serviceLog?.write("starting");
+process.once("exit", () => serviceLog?.write("stopping"));
 
 // --- Shared singletons ---
 const eventBus = new EventBus();
@@ -367,6 +373,7 @@ function startPeriodicProbe(): void {
   if (probeTimer) return;
   probeTimer = setInterval(() => {
     probeRuntimes().catch((err) => {
+      serviceLog?.write("probe_failed");
       console.warn("[orbit] periodic runtime probe failed:", err instanceof Error ? err.message : String(err));
     });
   }, PROBE_INTERVAL_MS);
@@ -444,11 +451,11 @@ eventBus.subscribe((event) => {
  * 但不许把这条路径的异常回抛给 RunManager。
  */
 const reportedBrainDegradations = new Set<string>();
-function reportBrainDegradation(part: string, error: unknown): void {
-  const key = `${part}:${error instanceof Error ? error.message : String(error)}`.slice(0, 200);
-  if (reportedBrainDegradations.has(key)) return;
-  reportedBrainDegradations.add(key);
-  console.error(`[orbit] brain ${part} degraded: ${key}`);
+function reportBrainDegradation(part: string, _error: unknown): void {
+  if (reportedBrainDegradations.has(part)) return;
+  reportedBrainDegradations.add(part);
+  serviceLog?.write(part === "observer" ? "observer_failed" : "events_failed");
+  console.error(`[orbit] brain ${part} degraded`);
 }
 
 /**
@@ -466,21 +473,22 @@ function recordBrainEvent(event: RuntimeEvent): void {
   };
   switch (event.type) {
     case "run.completed":
-      brainEventLog.append({ ...base, kind: "run.completed", agentId: event.agentId, runId: event.runId });
+      brainEventLog.record({ ...base, kind: "run.completed", agentId: event.agentId, runId: event.runId });
       return;
     case "run.failed":
-      brainEventLog.append({
+      brainEventLog.record({
         ...base, kind: "run.failed", agentId: event.agentId, runId: event.runId,
-        reasonCode: event.runOutcome ?? "failed",
+        reasonCode: event.reasonCode ?? event.runOutcome ?? "failed",
+        promptCalls: event.promptCalls, bindingChanged: event.bindingChanged,
       });
       return;
     case "run.cancelled":
-      brainEventLog.append({ ...base, kind: "run.cancelled", agentId: event.agentId, runId: event.runId });
+      brainEventLog.record({ ...base, kind: "run.cancelled", agentId: event.agentId, runId: event.runId });
       return;
     case "permission.requested":
-      brainEventLog.append({
-        ...base, kind: "permission.requested", agentId: "",
-        runId: String(event.permission.id ?? ""),
+      brainEventLog.record({
+        ...base, kind: "permission.requested", agentId: event.permission.agentId,
+        runId: event.permission.runId,
         reasonCode: event.permission.kind ?? "permission",
       });
       return;
@@ -1189,6 +1197,7 @@ function initBrainDoor(): void {
     },
     observer: brainObserver,
     eventLog: brainEventLog,
+    serviceLog,
   });
 }
 
@@ -2641,12 +2650,14 @@ function isAddressInUseError(error: unknown): boolean {
 }
 
 function printPortInUseHelp(): void {
+  serviceLog?.write("port_busy");
   console.error(`[orbit] 启动失败：端口 ${requestedPort} 已被占用。`);
   console.error("[orbit] 请先关闭正在运行的 Orbit 窗口或占用该端口的程序，然后重新执行 orbit。");
   console.error(`[orbit] 如果你需要临时换一个端口，可以执行：set ORBIT_PORT=4318 && orbit`);
 }
 
 function logStarted(): void {
+  serviceLog?.write("ready");
   console.log(`[orbit] Orbit 已启动。请在浏览器中打开：http://localhost:${activePort}`);
 }
 

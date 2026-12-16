@@ -1069,13 +1069,22 @@ export class AgentSession {
         // 的原因（cyber_policy 等）时，把它挂在错误上继续上送，不能退化成
         // 调用方按异常文本猜出来的普通 model_error。
         const failure = handle.terminalFailure ? await handle.terminalFailure.catch(() => null) : null;
+        const phase = handle.sendPhase;
+        const facts = handle.promptCalls === undefined ? {} : {
+          promptCalls: handle.promptCalls,
+          bindingChanged: !!sessionId && sessionId !== resumeSessionId,
+        };
+        const exception = error instanceof Error && Object.isExtensible(error) ? error : new Error(String(error));
         if (failure) {
-          throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
-            terminalFailure: failure,
-          });
+          throw Object.assign(exception, { terminalFailure: { ...failure, ...facts } });
         }
         if (cancellationRequested || isAgentRunCancelledError(error)) throw error;
-        const phase = handle.sendPhase;
+        // Restore/model notices are progress frames, not proof of a prompt call.
+        if (phase === "setup" && handle.promptCalls === 0) {
+          throw Object.assign(exception, { terminalFailure: {
+            category: "aborted", reason: "before_send", message: "发送准备中止，未调用 prompt。", ...facts,
+          } });
+        }
         if (phase === "stale_before_send" && !observedEffect && !sessionId && resumeSessionId) {
           this.options.sessionStore.clear(this.options.runtime.kind, this.options.conversationId, this.id);
           return this.executeRun(runId, prompt, runIndex, undefined, attachments, approvalMode);
@@ -1083,8 +1092,8 @@ export class AgentSession {
         if (phase === "prompt" || phase === undefined || (phase !== "response" && observedEffect)) {
           const message = "发送结果未知，任务可能已执行，请核对后再决定是否重派。";
           // Preserve the exception for callers; settlement publishes only the structured message.
-          throw Object.assign(error instanceof Error && Object.isExtensible(error) ? error : new Error(String(error)), {
-            terminalFailure: { reason: "send_unknown", message, category: "aborted" },
+          throw Object.assign(exception, {
+            terminalFailure: { reason: "send_unknown", message, category: "aborted", ...facts },
           });
         }
         throw error;

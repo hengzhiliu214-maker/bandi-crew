@@ -113,6 +113,7 @@ export type AgentRuntimeRunOptions = {
 export type AgentRuntimeRunHandle = {
   /** Only an explicit stale binding before any prompt permits a legacy retry.
    * ACP performs its own recovery and never requests that retry. */
+  readonly promptCalls?: 0 | 1;
   readonly sendPhase?: "setup" | "stale_before_send" | "prompt" | "response";
   process: {
     kill: () => void;

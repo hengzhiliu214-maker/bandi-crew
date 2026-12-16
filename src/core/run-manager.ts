@@ -87,6 +87,7 @@ export type RunManagerOptions = {
 };
 
 export class RunManager {
+  private readonly draining = new Set<AgentId>();
   private readonly queues = new Map<AgentId, ManagedRun[]>();
   private readonly active = new Map<AgentId, ManagedRun>();
   private readonly runs = new Map<string, ManagedRun>();
@@ -226,7 +227,6 @@ export class RunManager {
       resultMessageId: agentMessage.id,
       status: isBusy ? "queued" : "running",
       createdAt: now,
-      startedAt: isBusy ? undefined : now,
       activity: [],
       origin: resolvedOrigin,
       interactionMode: sourceMessage.interactionMode,
@@ -241,7 +241,6 @@ export class RunManager {
       return run;
     }
 
-    this.active.set(agentId, run);
     this.start(run);
     return run;
   }
@@ -481,27 +480,22 @@ export class RunManager {
     run.startedAt = new Date().toISOString();
     this.active.set(run.agentId, run);
 
-    // Reflect runStatus transition on the UI message
-    this.options.messages.update(run.resultMessageId, {
-      content: `${this.resolveAgentLabel(run.agentId)} is working...`,
-      runStatus: "running",
-      startedAt: run.startedAt,
-    });
-
-    this.appendActivity(run, "运行已开始。");
-
-    // 完整附件元数据直达 runtime：由 ACP 层按能力决定 image / resource_link，
-    // 不在 RunManager 压扁成图片路径列表（PR #147 M2/M3）。
-    // Supervisor prompts describe coordination intent, not the triggering message itself.
-    // Keep that source message in conversation history so the supervisor can see the
-    // employee result or user request it is expected to coordinate.
-    const excludedSourceMessageId = run.origin === "supervisor" ? undefined : run.sourceMessage.id;
-    // 原生斜杠命令（issue #160）：命令文本原样直达 runtime，不拼 Orbit 上下文。
-    const runtimePrompt = run.nativePrompt
-      ? run.prompt
-      : this.options.buildPrompt(run.agentId, run.prompt, excludedSourceMessageId, run.sourceAttachments, run.interactionMode);
     let result: Promise<RunResult>;
     try {
+      // Both immediate and dequeued runs publish the same start before setup.
+      const message = this.options.messages.update(run.resultMessageId, {
+        content: `${this.resolveAgentLabel(run.agentId)} is working...`,
+        runStatus: "running",
+        startedAt: run.startedAt,
+      });
+      this.publish({ type: "message.updated", conversationId: this.options.conversationId, message });
+      this.appendActivity(run, "运行已开始。");
+
+      // Native commands bypass assembly. Supervisor context keeps the triggering result.
+      const excludedSourceMessageId = run.origin === "supervisor" ? undefined : run.sourceMessage.id;
+      const runtimePrompt = run.nativePrompt
+        ? run.prompt
+        : this.options.buildPrompt(run.agentId, run.prompt, excludedSourceMessageId, run.sourceAttachments, run.interactionMode);
       result = this.options.agents.get(run.agentId).send(
         run.id,
         runtimePrompt,
@@ -525,16 +519,13 @@ export class RunManager {
   }
 
   private complete(run: ManagedRun, runResult: RunResult): void {
-    if (run.status === "cancelled") {
-      return;
-    }
+    if (this.active.get(run.agentId) !== run) return;
     if (run.status === "cancelling") {
       this.markCancelled(run, "during execution", "运行已取消。");
       return;
     }
     run.status = "completed";
     run.completedAt = new Date().toISOString();
-    this.active.delete(run.agentId);
     this.chunkBuffers.delete(run.id);
     this.lastToolNames.delete(run.id);
     // 生命周期 completed 只表示 runtime 正常落定；结果由 settleRunResult 判定。
@@ -569,6 +560,7 @@ export class RunManager {
       sessionId: runResult.sessionId,
       runIndex: runResult.runIndex,
     });
+    this.active.delete(run.agentId);
     this.publish({
       type: "message.updated",
       conversationId: this.options.conversationId,
@@ -590,6 +582,7 @@ export class RunManager {
         error: safeOutcome.message ?? safeOutcome.reason ?? safeOutcome.outcome,
         interactionMode: run.interactionMode,
         runOutcome: safeOutcome.outcome,
+        reasonCode: safeOutcome.reason === "send_unknown" ? "send_unknown" : undefined,
       });
       this.startNext(run.agentId);
       this.releaseRun(run);
@@ -617,14 +610,12 @@ export class RunManager {
   // ChannelWatchService. If a future change adds routing subscribers to run.failed,
   // add the suppressFollowupRouting check here to match complete().
   private fail(run: ManagedRun, error: string, terminalFailure?: RunTerminalFailure): void {
-    if (run.status === "cancelled") {
-      return;
-    }
+    if (this.active.get(run.agentId) !== run) return;
     if (run.status === "cancelling") {
       this.markCancelled(run, "during execution", "运行已取消。");
       return;
     }
-    const errorSummary = terminalFailure?.reason === "send_unknown" && terminalFailure.message
+    const errorSummary = (terminalFailure?.reason === "send_unknown" || terminalFailure?.reason === "before_send") && terminalFailure.message
       ? terminalFailure.message : summarizeRunError(error);
     // 失败细分：输出守卫/路由上下文守卫 → intercepted；模型层报错 → model_error；
     // 其余运行时故障沿用 model_error 之外的通用失败（reason=runtime_failure）。
@@ -637,59 +628,70 @@ export class RunManager {
     const emptyReply = !terminalFailure && !transportFailure && /no final answer/i.test(error)
       ? { outcome: "empty_reply" as const, reason: "empty_content", message: errorSummary, source: "content" as const }
       : null;
-    const failure = emptyReply
+    const failure: RunOutcomeDetail = emptyReply
       ?? (terminalFailure ? classifyTerminalFailure(terminalFailure) : null)
       ?? classifyRunFailure(`${error}\n${errorSummary}`) ?? {
         outcome: "model_error" as const,
         reason: "runtime_failure",
         message: errorSummary,
       };
+    const sendFacts = terminalFailure?.promptCalls === undefined ? {} : {
+      promptCalls: terminalFailure.promptCalls, bindingChanged: terminalFailure.bindingChanged,
+    };
+    Object.assign(failure, sendFacts);
+    const reasonCode = failure.reason === "send_unknown" || failure.reason === "before_send"
+      ? failure.reason : undefined;
     run.status = "failed";
     run.outcome = failure;
     run.completedAt = new Date().toISOString();
     this.active.delete(run.agentId);
     this.chunkBuffers.delete(run.id);
     this.lastToolNames.delete(run.id);
-    this.appendActivity(run, `运行失败：${errorSummary}`);
+    try {
+      this.appendActivity(run, `运行失败：${errorSummary}`);
 
-    const updated = this.options.messages.update(run.resultMessageId, {
-      content: `${this.resolveAgentLabel(run.agentId)} 运行失败：${errorSummary}`,
-      status: "error",
-      runStatus: "failed",
-      runOutcome: failure.outcome,
-      runOutcomeDetail: failure,
-      ...this.settleProcessFields(run),
-      completedAt: run.completedAt,
-      startedAt: run.startedAt,
-    });
-    this.publish({
-      type: "message.updated",
-      conversationId: this.options.conversationId,
-      message: updated,
-      settleTransientActivity: true,
-      // 无结算快照时不携带该字段，客户端保留实时活动、不剔除部分回答。
-      ...(run.excludedAnswerGroup !== undefined ? { excludedAnswerGroup: run.excludedAnswerGroup } : {}),
-    });
-    this.publish({ type: "run.failed", conversationId: this.options.conversationId, agentId: run.agentId, runId: run.id, error: errorSummary, interactionMode: run.interactionMode });
-    this.startNext(run.agentId);
-    this.releaseRun(run);
+      const updated = this.options.messages.update(run.resultMessageId, {
+        content: `${this.resolveAgentLabel(run.agentId)} 运行失败：${errorSummary}`,
+        status: "error",
+        runStatus: "failed",
+        runOutcome: failure.outcome,
+        runOutcomeDetail: failure,
+        ...this.settleProcessFields(run),
+        completedAt: run.completedAt,
+        startedAt: run.startedAt,
+      });
+      this.publish({
+        type: "message.updated",
+        conversationId: this.options.conversationId,
+        message: updated,
+        settleTransientActivity: true,
+        // 无结算快照时不携带该字段，客户端保留实时活动、不剔除部分回答。
+        ...(run.excludedAnswerGroup !== undefined ? { excludedAnswerGroup: run.excludedAnswerGroup } : {}),
+      });
+      this.publish({
+        type: "run.failed", conversationId: this.options.conversationId, agentId: run.agentId, runId: run.id,
+        error: errorSummary, interactionMode: run.interactionMode, runOutcome: failure.outcome, reasonCode, ...sendFacts,
+      });
+    } finally {
+      this.releaseRun(run);
+      this.startNext(run.agentId);
+    }
   }
 
   private startNext(agentId: AgentId): void {
-    const next = this.getQueue(agentId).shift();
-    if (!next) {
-      return;
+    // Synchronous setup failures may call startNext again. Drain iteratively
+    // rather than growing a call stack for a long queue of broken prompts.
+    if (this.draining.has(agentId)) return;
+    this.draining.add(agentId);
+    try {
+      while (!this.active.has(agentId)) {
+        const next = this.getQueue(agentId).shift();
+        if (!next) break;
+        this.start(next);
+      }
+    } finally {
+      this.draining.delete(agentId);
     }
-
-    const startedAt = new Date().toISOString();
-    const updated = this.options.messages.update(next.resultMessageId, {
-      content: `${this.resolveAgentLabel(agentId)} is working...`,
-      status: "running",
-      runStatus: "running",
-      startedAt,
-    });
-    this.publish({ type: "message.updated", conversationId: this.options.conversationId, message: updated });
-    this.start(next);
   }
 
   private appendActivity(run: ManagedRun, text: string): void {

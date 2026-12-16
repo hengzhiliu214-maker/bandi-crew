@@ -80,11 +80,11 @@ if (action === "status") {
     Label: label, ProgramArguments: [binary], WorkingDirectory: root, RunAtLoad: true,
     LimitLoadToSessionType: "Aqua", ProcessType: "Interactive",
     EnvironmentVariables: {
-      ORBIT_DATA_ROOT: real, ORBIT_PORT: String(port), ORBIT_STRICT_PORT: "1",
+      // The server owns rotation and emits fixed codes only. Never tee raw console output.
+      ORBIT_SERVICE_LOG: "1", ORBIT_DATA_ROOT: real, ORBIT_PORT: String(port), ORBIT_STRICT_PORT: "1",
       PATH: [home + "/.local/bin", home + "/bridge-shims", "/opt/homebrew/bin", "/usr/local/bin",
         "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
     },
-    StandardOutPath: "/dev/null", StandardErrorPath: "/dev/null",
   };
   const xml = execFileSync("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "-"], { input: JSON.stringify(plist) });
   const persistent = action === "install";

@@ -530,3 +530,36 @@ ACP owns recovery during setup. The send phase advances **before** calling promp
 A legacy adapter can request one fresh attempt only with explicit evidence of a
 stale binding before send and no contrary activity. An ambiguous send is recorded
 as `send_unknown`; error text never authorizes replay or clearing the binding.
+
+### Runtime observations and delivery
+
+RunManager publishes a single start timestamp from the same path for immediate
+and dequeued work, before prompt construction or session acquisition. A failed
+setup releases its slot. On ACP failures, `promptCalls` counts local invocations,
+not deliveries. `bindingChanged` reports a new session binding independently.
+A setup notice is not a send. Structured failures are preserved; an unclassified
+preparation failure is `aborted/before_send`. For ambiguous sends the compatible
+failure envelope carries `runOutcome: aborted` and `reasonCode: send_unknown`;
+neither the failure envelope nor an unknown result authorizes replay.
+
+The dispatch registry verifies keyed operation ids before replacing its file.
+For old keyless rows it checks the candidate key against the stored digest
+and operation id before comparing request bodies. Pre-stage v1 digests are
+eligible only for requests without a stage or retry link.
+
+`GET /api/brain/now` keeps queued rows in the existing list with separate
+`queuedAt`, `queuedSeconds` and one-based `queuePosition` per workspace,
+conversation and employee. Only running work can stall (over 300 idle seconds).
+Anonymous tool completions consume one same-name start in FIFO order. Pending
+approval or input takes precedence. A continuous long-tool interval over
+600 seconds produces an advisory event only. The separate `unknown` list
+contains unfinished observations from before restart, not live work.
+An unacknowledged decision gets one reminder event after 15 minutes, keyed
+by stage and decision index. It never changes the card.
+
+The startup sample and five-second timer isolate sampling, checkpointing,
+event writes and reminders. `GET /api/brain/health` reports monitor ticks,
+failures and last success, event backlog, blocked allocation, overflow and
+log health. Event producers share a FIFO of up to 4096 pending records.
+Retries preserve order within the process; pending writes are not durable
+across crashes. Overflow is counted. See [data layout](DATA_DIRECTORY.md).

@@ -86,6 +86,23 @@ export function dispatchRegistryPath(baseDir: string): string {
  * 作用域为 workspaceId + idempotencyKey（第一版单客户端，不再叠加客户端身份）。
  */
 export class DispatchRegistry {
+  // Only v1 keyless receipts need reverse matching. Hash the candidate key
+  // with the STORED digest first; a changed body must still find that key.
+  private readonly legacy: DispatchReceipt[] = [];
+
+  private lookup(workspaceId: string, idempotencyKey: string): DispatchReceipt | undefined {
+    const key = this.key(workspaceId, idempotencyKey);
+    const direct = this.unconfirmed.get(key) ?? this.entries.get(key);
+    if (direct) return direct;
+    let match: DispatchReceipt | undefined;
+    for (const row of this.legacy) {
+      if (row.workspaceId !== workspaceId || operationFor(workspaceId, idempotencyKey, row.requestDigest) !== row.operationId) continue;
+      if (match) throw dataError(this.filePath ?? REGISTRY_FILE);
+      match = row;
+    }
+    return match;
+  }
+
   private readonly unconfirmed = new Map<string, DispatchReceipt>();
   private entries = new Map<string, DispatchReceipt>();
   /** 在途占位：同键同摘要的并发请求共享这一份结果。 */
@@ -100,8 +117,7 @@ export class DispatchRegistry {
   }
 
   get(workspaceId: string, idempotencyKey: string): DispatchReceipt | undefined {
-    const key = this.key(workspaceId, idempotencyKey);
-    return structuredClone(this.unconfirmed.get(key) ?? this.entries.get(key));
+    return structuredClone(this.lookup(workspaceId, idempotencyKey));
   }
 
   /**
@@ -113,7 +129,7 @@ export class DispatchRegistry {
    *   - `owner`：本次成为持有者，后续必须调用 `settle`；
    *   - `conflict`：同键不同摘要。
    */
-  begin(workspaceId: string, idempotencyKey: string, digest: string):
+  begin(workspaceId: string, idempotencyKey: string, digest: string, preStageDigest?: string):
     | { kind: "done"; receipt: DispatchReceipt }
     | { kind: "pending"; settled: Promise<DispatchReceipt> }
     | { kind: "conflict"; operationId: string }
@@ -124,14 +140,14 @@ export class DispatchRegistry {
     if (inflight) {
       return inflight.digest === digest
         ? { kind: "pending", settled: inflight.settled }
-        : { kind: "conflict", operationId: `op-${simpleHash(`${workspaceId}|${idempotencyKey}|${inflight.digest}`)}` };
+        : { kind: "conflict", operationId: operationFor(workspaceId, idempotencyKey, inflight.digest) };
     }
-    const op = `op-${simpleHash(`${workspaceId}|${idempotencyKey}|${digest}`)}`;
-    const legacy = this.entries.get(this.key(workspaceId, "ops:" + op));
-    const existing = this.unconfirmed.get(key) ?? this.entries.get(key)
-      ?? (legacy?.operationId === op ? legacy : undefined);
+    const existing = this.lookup(workspaceId, idempotencyKey);
     if (existing) {
-      return existing.requestDigest === digest
+      const sameKey = existing.operationId === operationFor(workspaceId, idempotencyKey, existing.requestDigest);
+      const sameBody = existing.requestDigest === digest
+        || (existing.schemaVersion === 1 && existing.requestDigest === preStageDigest);
+      return sameKey && sameBody
         ? { kind: "done", receipt: structuredClone(existing) }
         : { kind: "conflict", operationId: existing.operationId };
     }
@@ -150,12 +166,20 @@ export class DispatchRegistry {
 
   put(receipt: DispatchReceipt, idempotencyKey: string): void {
     if (this.filePath) validateReceipt(receipt, this.filePath);
+    if (!idempotencyKey || receipt.workspaceId.includes("\0")) throw dataError(this.filePath ?? REGISTRY_FILE);
     const key = this.key(receipt.workspaceId, idempotencyKey);
-    const previous = this.entries.get(key);
+    const previous = this.entries.get(key) ?? this.lookup(receipt.workspaceId, idempotencyKey);
+    if (receipt.operationId !== operationFor(receipt.workspaceId, idempotencyKey, receipt.requestDigest)
+      || (previous && !this.entries.has(key))) throw dataError(this.filePath ?? REGISTRY_FILE);
     if (previous && (previous.status !== "unknown" || receipt.status !== "dispatched"
       || previous.operationId !== receipt.operationId || previous.requestDigest !== receipt.requestDigest
       || previous.agentId !== receipt.agentId || previous.reservedRunId !== receipt.reservedRunId)) {
       throw dataError(this.filePath ?? REGISTRY_FILE);
+    }
+    for (const [other, row] of this.entries) {
+      if (other !== key && row.workspaceId === receipt.workspaceId && row.operationId === receipt.operationId) {
+        throw dataError(this.filePath ?? REGISTRY_FILE);
+      }
     }
     const next = new Map(this.entries);
     next.set(key, structuredClone(receipt));
@@ -210,22 +234,47 @@ export class DispatchRegistry {
         }
       } else if ((raw.schemaVersion === 1 || raw.schemaVersion === undefined)
         && Array.isArray(raw.receipts) && raw.entries === undefined) {
-        // v1 has no original idempotency keys.
+        // v1 only stored operation ids, not the original request keys.
         for (const receipt of raw.receipts) {
           validateReceipt(receipt, file);
-          const key = `${receipt.workspaceId}\u0000ops:${receipt.operationId}`;
+          if (receipt.schemaVersion !== 1) throw dataError(file);
+          const key = this.key(receipt.workspaceId, "ops:" + receipt.operationId);
           if (this.entries.has(key)) throw dataError(file);
           this.entries.set(key, receipt);
         }
       } else {
         throw dataError(file);
       }
+      const seen = new Set<string>();
+      for (const [stored, row] of this.entries) {
+        if (row.workspaceId.includes("\0")) throw dataError(file);
+        const id = this.key(row.workspaceId, row.operationId);
+        if (seen.has(id)) throw dataError(file);
+        seen.add(id);
+        const key = stored.slice(row.workspaceId.length + 1);
+        if (row.schemaVersion === 1 && key === "ops:" + row.operationId) this.legacy.push(row);
+        else if (!key || row.operationId !== operationFor(row.workspaceId, key, row.requestDigest)) throw dataError(file);
+      }
+      for (const [stored, row] of this.entries) {
+        const key = stored.slice(row.workspaceId.length + 1);
+        if (key === "ops:" + row.operationId && row.schemaVersion === 1) continue;
+        if (this.legacy.some(old => old.workspaceId === row.workspaceId
+          && operationFor(row.workspaceId, key, old.requestDigest) === old.operationId)) throw dataError(file);
+      }
     });
   }
 }
 
+function operationFor(workspace: string, key: string, digest: string): string {
+  return "op-" + simpleHash([workspace, key, digest].join("|"));
+}
+
 /** 稳定的请求摘要：只含业务字段，不含时间。 */
 export function requestDigestOf(request: DispatchRequest): string {
+  return digestFields(request, true);
+}
+
+function digestFields(request: DispatchRequest, includeStage: boolean): string {
   const normalized = {
     workspaceId: request.workspaceId,
     conversationId: request.conversationId ?? "",
@@ -233,7 +282,7 @@ export function requestDigestOf(request: DispatchRequest): string {
     content: request.content,
     requiredFiles: [...(request.requiredFiles ?? [])].sort(),
     approvalMode: request.approvalMode ?? "ask",
-    stage: request.stage ?? "",
+    ...(includeStage ? { stage: request.stage ?? "" } : {}),
     ...(request.retryOfKey ? { retryOfKey: request.retryOfKey } : {}),
   };
   // 用 JSON 稳定序列化 + 简单哈希，避免引入额外依赖。
@@ -361,14 +410,17 @@ export async function performDispatch(
       return { kind: "invalid", reason: "只能关联同工作区已明确拒绝的派活" };
     }
   }
-  const operationId = `op-${simpleHash(`${request.workspaceId}|${key}|${digest}`)}`;
+  const operationId = operationFor(request.workspaceId, key, digest);
   const base = {
     schemaVersion: 2 as const, operationId, requestDigest: digest,
     workspaceId: request.workspaceId, agentId: request.agentId,
     conversationId: request.conversationId ?? null, createdAt: now().toISOString(),
     ...(request.retryOfKey ? { retryOfKey: request.retryOfKey } : {}),
   };
-  const slot = deps.registry.begin(request.workspaceId, key, digest);
+  // Pre-gate v1 never carried stage or retry. Do not erase either dimension
+  // to force a digest match on a modern request.
+  const preStageDigest = !request.stage && !request.retryOfKey ? digestFields(request, false) : undefined;
+  const slot = deps.registry.begin(request.workspaceId, key, digest, preStageDigest);
   if (slot.kind === "conflict") {
     return { kind: "conflict", reason: "相同 idempotencyKey 但请求内容不同", existingOperationId: slot.operationId };
   }

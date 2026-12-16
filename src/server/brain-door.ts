@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import type { ServiceLog } from "./service-log.ts";
 import { brainEventsPath, BrainEventLog, StallReporter } from "../core/brain-event-log.ts";
 import { collectEvidence } from "../core/brain-evidence.ts";
 import { DispatchRegistry, dispatchRegistryPath, performDispatch, type DispatchRequest, type DispatchReservation, type DispatchReceipt } from "../core/brain-dispatch.ts";
@@ -48,6 +49,7 @@ export type BrainDoorDeps = {
   observer: RunObserver;
   /** 事件账本。 */
   eventLog: BrainEventLog;
+  serviceLog?: ServiceLog;
 };
 
 export type BrainDoor = {
@@ -70,16 +72,16 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
   const stallReporter = new StallReporter(deps.eventLog);
   const gateStore = new GateCardStore(gateCardsPath(deps.baseDir));
   const gateService = new GateService(gateStore);
+  const monitorState = { ticks: 0, failures: 0, lastTickAt: "", lastSuccessAt: "", degraded: false };
+  const health = () => ({
+    monitor: { ...monitorState }, events: deps.eventLog.health(),
+    log: deps.serviceLog ? { enabled: true, ...deps.serviceLog.health() } : { enabled: false },
+  });
 
   /** 到线时**先落盘已由 service 完成**，这里只负责写事件（含剩哪项/证据/要决定什么）。 */
   const emitGateEvent = (card: import("../core/gate-card.ts").GateCard, reasons: Array<{ code: string; detail: string }>): void => {
-    const openRequired = card.acceptance.items
-      .filter((item) => !card.rounds.at(-1)?.closed.includes(item.id))
-      .map((item) => `${item.id}（${item.evidence}）`);
-    const openFindings = card.findings
-      .filter((finding) => finding.status === "open")
-      .map((finding) => `${finding.id}/${finding.suggestedLevel}`);
-    deps.eventLog.append({
+    deps.eventLog.record({
+      decisionIndex: card.decisions.length,
       kind: "gate.decision_required",
       occurredAt: new Date().toISOString(),
       workspaceId: "",
@@ -90,13 +92,16 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       source: "runtime",
       // 摘要放 reasonCode；详细内容由 GET 卡接口读取，避免事件体膨胀。
     });
-    void openRequired;
-    void openFindings;
   };
 
   const handle = async (req: IncomingMessage, url: URL, res: ServerResponse, sendJson: SendJson): Promise<boolean> => {
     const { pathname } = url;
     if (!pathname.startsWith("/api/brain/")) return false;
+
+    if (pathname === "/api/brain/health" && req.method === "GET") {
+      sendJson(res, 200, health());
+      return true;
+    }
 
     // 1) 结构化派活
     if (pathname === "/api/brain/dispatch" && req.method === "POST") {
@@ -169,11 +174,12 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
     //    卡住/恢复的事件转换由服务端定时采样负责（见 startMonitor）。
     //    GET 只读快照，所以关掉看板、只轮询 events 也能收到卡住通知（P0-5）。
     if (pathname === "/api/brain/now" && req.method === "GET") {
-      const snapshot = deps.observer.snapshot();
-      // 待决卡摘要：看板据此提示"哪个阶段卡住了、为什么、还剩多少额度"。
-      // 只读，不触发任何裁定；系统不替人宣布通过。
-      const pendingCards = gateStore.pending().map(describeCard);
-      sendJson(res, 200, { ...snapshot, pendingCards });
+      try {
+        const snapshot = deps.observer.snapshot();
+        sendJson(res, 200, { ...snapshot, pendingCards: gateStore.pending().map(describeCard), health: health() });
+      } catch {
+        sendJson(res, 503, { ok: false, reasonCode: "SNAPSHOT_UNAVAILABLE", health: health() });
+      }
       return true;
     }
 
@@ -186,7 +192,12 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
         ? Number(sinceSequenceRaw.trim())
         : undefined;
       const since = sinceSequence !== undefined ? sinceSequence : (sinceRaw ?? undefined);
-      const result = deps.eventLog.read(since);
+      let result;
+      try { result = deps.eventLog.read(since); }
+      catch {
+        sendJson(res, 503, { ok: false, reasonCode: "EVENTS_UNAVAILABLE", health: health() });
+        return true;
+      }
       sendJson(res, 200, {
         ok: true,
         since: sinceRaw ?? null,
@@ -330,10 +341,18 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
    * 不依赖任何 GET 读取——看板关着、只消费事件流时同样能收到通知。
    * 一次异常进入只登记一次；恢复或进入终态时关闭该状态并写一次 recovered。
    */
-  const tick = (): void => {
+  const longTools = new Set<string>();
+  const sampleRuns = (): void => {
     const snapshot = deps.observer.snapshot();
     const active = new Set(snapshot.running.map((row) => row.runId));
+    for (const id of longTools) if (!active.has(id)) longTools.delete(id);
     for (const row of snapshot.running) {
+      if (!row.longTool) longTools.delete(row.runId);
+      else if (!longTools.has(row.runId) && deps.eventLog.record({
+        kind: "run.long_tool", source: "observer", occurredAt: snapshot.generatedAt,
+        workspaceId: row.workspaceId, conversationId: row.conversationId, agentId: row.agentId,
+        runId: row.runId, reasonCode: "tool_over_600s",
+      })) longTools.add(row.runId);
       if (row.stuck) stallReporter.noteStuck(row);
       else stallReporter.noteRecovered(row);
     }
@@ -344,16 +363,77 @@ export function createBrainDoor(deps: BrainDoorDeps): BrainDoor {
       if (ended) stallReporter.noteRecovered(ended);
       else stallReporter.forget(runId);
     }
-    deps.observer.persist();
   };
 
+  // One reminder per unacknowledged decision, including across a clean restart.
+  const reminded = new Set<string>();
+  const reminderKey = (stage: string, index: number) => JSON.stringify([stage, index]);
+  let restored = false;
+  const remind = () => {
+    for (const card of gateStore.pending()) {
+      const decision = card.decisions.at(-1);
+      if (!decision || decision.acknowledgedAt || Date.now() - Date.parse(decision.triggeredAt) < 900_000) continue;
+      if (!restored) {
+        for (const event of deps.eventLog.read().events) {
+          if (event.kind === "gate.decision_required" && event.reasonCode === "remind" && event.decisionIndex) {
+            reminded.add(reminderKey(event.runId, event.decisionIndex));
+          }
+        }
+        restored = true;
+      }
+      const key = reminderKey(card.cardId, card.decisions.length);
+      if (reminded.has(key)) continue;
+      if (deps.eventLog.record({
+        kind: "gate.decision_required", occurredAt: new Date().toISOString(), source: "observer",
+        runId: card.cardId, workspaceId: "", conversationId: "", agentId: "",
+        reasonCode: "remind", decisionIndex: card.decisions.length,
+      })) reminded.add(key);
+    }
+  };
+
+  const sample = (): void => {
+    monitorState.ticks++;
+    monitorState.lastTickAt = new Date().toISOString();
+    let failed = false;
+    const fault = (code: "events_failed" | "sample_failed" | "snapshot_failed" | "reminder_failed") => {
+      failed = true;
+      monitorState.failures++;
+      if (!monitorState.degraded || !deps.serviceLog?.health().writable) deps.serviceLog?.write(code);
+    };
+    try { deps.eventLog.flush(); } catch { fault("events_failed"); }
+    try { sampleRuns(); } catch { fault("sample_failed"); }
+    try { deps.observer.persist(); } catch { fault("snapshot_failed"); }
+    try { remind(); } catch { fault("reminder_failed"); }
+    const events = deps.eventLog.health();
+    if (events.pending || events.blocked) fault("events_failed");
+    if (!failed) {
+      monitorState.lastSuccessAt = monitorState.lastTickAt;
+      if (monitorState.degraded || (deps.serviceLog && !deps.serviceLog.health().writable)) {
+        deps.serviceLog?.write("monitor_recovered");
+      }
+    }
+    monitorState.degraded = failed;
+  };
+
+  // The timer and the startup call share the same exception boundary.
+  const tick = () => {
+    try { sample(); }
+    catch {
+      monitorState.degraded = true;
+      monitorState.failures++;
+      deps.serviceLog?.write("sample_failed");
+    }
+  };
   const monitor = setInterval(tick, MONITOR_INTERVAL_MS);
   // 后台定时器不阻止进程退出。
   if (typeof monitor.unref === "function") monitor.unref();
 
   return {
     handle,
-    observeEvent: (event) => deps.observer.observe(event as never),
+    observeEvent: (event) => {
+      try { deps.observer.observe(event as never); }
+      catch { deps.serviceLog?.write("observer_failed"); }
+    },
     /** 立即采样一次（服务端启动时调用，保证基线）。 */
     sample: tick,
     stop: () => clearInterval(monitor),
