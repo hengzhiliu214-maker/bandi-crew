@@ -1,3 +1,4 @@
+import { isInteractionAbort } from "../shared/interaction-outcome.ts";
 import { readState, dataError, fileVersion } from "./data-safety.ts";
 import { mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -56,7 +57,7 @@ export type RunObservation = {
   outcome?: string;
   /** 终态原因摘要，用于异常列表。 */
   reason?: string;
-  /** 受控原因码（send_unknown / before_send）；不等于“肯定未执行”。 */
+  /** 受控原因码（发送或交互中止）；不等于“肯定未执行”。 */
   reasonCode?: string;
   /** 本地对运行时 prompt 的调用计数（0/1）；不是送达确认。 */
   promptCalls?: 0 | 1;
@@ -166,7 +167,9 @@ export class RunObserver {
           const detail = message.runOutcomeDetail;
           observation.outcome = detail?.reason === "send_unknown" ? "send_unknown" : message.runStatus;
           if (detail?.message) observation.reason = detail.message;
-          if (detail?.reason === "send_unknown" || detail?.reason === "before_send") observation.reasonCode = detail.reason;
+          if (detail?.reason === "send_unknown" || detail?.reason === "before_send" || isInteractionAbort(detail?.reason)) {
+            observation.reasonCode = detail?.reason;
+          }
           if (detail?.promptCalls === 0 || detail?.promptCalls === 1) observation.promptCalls = detail.promptCalls;
           if (typeof detail?.bindingChanged === "boolean") observation.bindingChanged = detail.bindingChanged;
         }

@@ -3553,11 +3553,20 @@ test("[B25] 进度模板 message 含字面量左括号：不误判失败", async
 // B26: Codex 独立复核的八个原始反例（f19d225 上应为八红）
 // ---------------------------------------------------------------------------
 
+// 正常交付正例在快照之后明确批准，不能用 end_turn 自动清理代替审批。
+async function approveAfterSnapshot(session: AgentSession, response: ReturnType<typeof resolveAcpPermission>) {
+  const pending = session.pendingPermissions();
+  assert.equal(pending.length, 1);
+  assert.equal(session.resolvePermission(pending[0]!.id, "allow"), true);
+  assert.deepEqual((await response).outcome, { outcome: "selected", optionId: "allow" });
+}
+
 /**
  * 只替换 ACP 传输端；CODEX_ACP、runAcp、AgentSession、RunManager 和前端
  * applyEvent 全部使用真实实现。等待终态事件，不用固定睡眠猜测结算完成。
  */
 async function runB26OriginalChain(input: {
+  approve?: boolean;
   diagnostic?: string;
   answer?: string;
   copyAnswerToPermission?: boolean;
@@ -3642,9 +3651,10 @@ async function runB26OriginalChain(input: {
             { optionId: "reject", name: "拒绝", kind: "reject_once" },
           ],
         }, runOptions, CODEX_ACP);
-        // 留待交付守卫结算，覆盖清洗重发路径；不在这里等待用户审批而卡住回合。
+        // 先采集待审批快照；守卫拒绝用例保留未决状态以覆盖清洗重发。
         void permission.catch(() => undefined);
         snapshot("before-prompt-return");
+        if (input.approve) await approveAfterSnapshot(session, permission);
       }
       return { stopReason: "end_turn" };
     },
@@ -3885,7 +3895,7 @@ test("[B27.13] 两段正常文字只共享长前缀：审批 input、pending 和
   const expected = JSON.stringify(permissionInput);
   assert.ok(expected.length < 500, "this is not a truncated input");
   assert.ok(!permissionInput.description.includes(answer), "this is not a copy of the produced message");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1, "a successful round must not republish the request");
@@ -4090,7 +4100,7 @@ test("[B28.13] 正常长公共前缀后分别是带引号的 staging/production�
   const expected = JSON.stringify(permissionInput);
   assert.ok(expected.length < 500, "the normal input has not been truncated");
   assert.ok(!permissionInput.description.includes(answer), "the approval is a different normal sentence");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -4296,7 +4306,7 @@ async function assertB29NormalEllipsis(punctuation: "..." | "…") {
   const expected = JSON.stringify(permissionInput);
   assert.ok(expected.length < 500, "the input is complete, not truncated");
   assert.ok(!permissionInput.description.includes(answer), "these are two different normal sentences");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -4504,7 +4514,7 @@ test("[B30.9] 合法 JSON 的反斜线 f 转义只解码一次，错误码保持
 async function assertB30NormalShortInput(answer: string, permissionInput: string) {
   assert.ok(permissionInput.length < 500, "the original ACP input is complete, not a 500-character truncation");
   assert.ok(!permissionInput.includes(answer), "the approval input is not a copy of the produced answer");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -4719,7 +4729,7 @@ async function assertB31UntruncatedApproval(padding: 487 | 494) {
   // formatValue 仅截断长度 >500 的输入；493 和恰好 500 均是未截断原文。
   assert.ok(permissionInput.length <= 500);
   assert.ok(!permissionInput.includes(answer));
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -4903,6 +4913,7 @@ test("[B32.6] 未闭合日志噪声后另起完整根数组，模型模板仍是
 });
 
 async function runB32PooledPermission(input: {
+  approve?: boolean;
   chunks: Array<{ messageId: string; text: string; meta?: Record<string, unknown> }>;
   title: string;
   rawInput: unknown;
@@ -4972,6 +4983,7 @@ async function runB32PooledPermission(input: {
       }, options, CODEBUDDY_ACP);
       void permission.catch(() => undefined);
       snapshot("before-prompt-return");
+      if (input.approve) await approveAfterSnapshot(session, permission);
       return { stopReason: "end_turn" };
     },
   });
@@ -5013,6 +5025,7 @@ test("[B32.7] 只有 input 被截断，完整 500 字符 title 的 The... 不得
   const rawInput = "z".repeat(600);
   assert.equal(title.length, 500);
   const result = await runB32PooledPermission({
+    approve: true,
     chunks: [
       { messageId: "process-1", text: "检查开始。", meta: { "codebuddy.ai/memberEvent": "progress" } },
       { messageId: "body-1", text: body },
@@ -5118,7 +5131,7 @@ test("[B33.8] 真实截断的正常 input 仅与正文前三字相同，不得�
   assert.ok(!permissionInput.includes(answer), "this is normal input, not a copy of the produced answer");
   const expected = permissionInput.slice(0, 497) + "...";
   assert.equal(expected, "p".repeat(494) + "The...");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -5359,7 +5372,7 @@ test("[B34.8] 正常 input 仅与正文前八字相同，真实截断也不能�
   assert.notEqual(permissionInput[497], answer[8], "the raw text differs immediately after the eight-character prefix");
   const expected = permissionInput.slice(0, 497) + "...";
   assert.equal(expected, "p".repeat(489) + "The stag...");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -5386,6 +5399,7 @@ test("[B34.8] 正常 input 仅与正文前八字相同，真实截断也不能�
 // ---------------------------------------------------------------------------
 
 async function runB35PooledPermission(input: {
+  approve?: boolean;
   before: Array<{ messageId?: string; text: string }>;
   after?: Array<{ messageId?: string; text: string }>;
   rawInput: unknown;
@@ -5459,6 +5473,7 @@ async function runB35PooledPermission(input: {
       if (input.after?.length) snapshot("after-permission");
       for (const chunk of input.after ?? []) emit(chunk);
       snapshot("before-prompt-return");
+      if (input.approve) await approveAfterSnapshot(session, permission);
       return { stopReason: "end_turn" };
     },
   });
@@ -5536,7 +5551,7 @@ test("[B35.2] 同字段替换过一处正文，不能据此删除另一处正常
   const expected = ("［内容未交付］\n" + "p".repeat(481) + "The stage is reserved for rehearsal.").slice(0, 497) + "...";
   assert.equal(expected.length, 500);
   assert.equal(expected, "［内容未交付］\n" + "p".repeat(481) + "The stag...");
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -5603,7 +5618,7 @@ async function assertB36NormalTruncatedInput(answer: string, permissionInput: st
   assert.ok(!permissionInput.includes(answer), "the complete input is not a copy of the produced answer");
   const expected = permissionInput.slice(0, 497) + "...";
   assert.equal(expected.length, 500);
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB26Outcome(result, "ok");
   const requested = result.events.filter((event) => event.type === "permission.requested");
   assert.equal(requested.length, 1);
@@ -5728,19 +5743,19 @@ function assertB37PermissionCopies(result: Awaited<ReturnType<typeof runB26Origi
 
 test("[B37.1] 短正文 ok 不得删除正常审批 book 内部的两个字母", async () => {
   const permissionInput = "Please book a room.";
-  const result = await runB26OriginalChain({ answer: "ok", copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer: "ok", copyAnswerToPermission: true, approve: true, permissionInput });
   assertB37PermissionCopies(result, permissionInput);
 });
 
 test("[B37.2] 短正文 done 不得把正常审批 undone 改成 un 加占位符", async () => {
   const permissionInput = "List all undone tasks.";
-  const result = await runB26OriginalChain({ answer: "done", copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer: "done", copyAnswerToPermission: true, approve: true, permissionInput });
   assertB37PermissionCopies(result, permissionInput);
 });
 
 test("[B37.3] 短正文 The 不得删除正常审批 Theme 的词首", async () => {
   const permissionInput = "Theme settings are ready.";
-  const result = await runB26OriginalChain({ answer: "The", copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer: "The", copyAnswerToPermission: true, approve: true, permissionInput });
   assertB37PermissionCopies(result, permissionInput);
 });
 
@@ -5791,7 +5806,7 @@ test("[B37.6] 正常文字紧邻真实正文副本，也不能仅凭相邻位置
   const expected = (padding + placeholder + "Deployment for a separate report.").slice(0, 497) + "...";
   assert.equal(expected.length, 500);
   assert.ok(expected.endsWith(placeholder + "Deploymen..."));
-  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, permissionInput });
+  const result = await runB26OriginalChain({ answer, copyAnswerToPermission: true, approve: true, permissionInput });
   assertB37PermissionCopies(result, expected);
 });
 
@@ -6902,6 +6917,7 @@ async function runB46NormalEncodedWord(body: string, word: string, description: 
   assert.notEqual(word, body, "the normal value is not a complete copy of the produced body");
   const rawInput = { description };
   const result = await runB35PooledPermission({
+    approve: true,
     before: [{ messageId: "body", text: body }], rawInput,
   });
   assertB26Outcome(result, "ok");
@@ -7030,6 +7046,7 @@ async function runB47MixedEncodingDepth(body: string, word: string, description:
   assert.notEqual(word, body);
   const rawInput = { description };
   const result = await runB35PooledPermission({
+    approve: true,
     before: [{ messageId: "body", text: body }], rawInput,
   });
   assertB26Outcome(result, "ok");
@@ -7422,6 +7439,7 @@ test("[B51.2] 短正文 est 与 Windows 路径 C:\\test：不能把字面反斜�
   assert.equal(path.includes("\t"), false, "rawInput path has a literal backslash followed by t, not a tab");
   const rawInput = { path };
   const result = await runB35PooledPermission({
+    approve: true,
     before: [{ messageId: "body", text: body }], rawInput,
   });
   assertB26Outcome(result, "ok");

@@ -192,6 +192,7 @@ export type AcpRuntimeDefinition = {
   };
   toolNameMetaKeys?: string[];
   envForRun?: (options: AcpRunOptions) => NodeJS.ProcessEnv;
+  normalizeElicitation?: (request: AgentElicitationRequest) => AgentElicitationRequest;
   isDiagnosticMessage?: (update: SessionNotification["update"]) => boolean;
   classifyAnswerChunk?: (update: SessionNotification["update"]) => AcpAnswerChunkDisposition | undefined;
   /**
@@ -2366,7 +2367,9 @@ export function spawnAcpConnection(
             ...context.options,
             requestElicitation: context.options.requestElicitation
               ? (request) => context!.options.requestElicitation!(
-                redactElicitationAgainstProducedText(request, producedTextSoFar()),
+                redactElicitationAgainstProducedText(
+                  definition.normalizeElicitation?.(request) ?? request, producedTextSoFar(),
+                ),
               )
               : undefined,
           },

@@ -13,6 +13,7 @@ import type {
   RunTerminalFailure,
   RuntimeEvent,
 } from "../shared/types.ts";
+import { isInteractionAbort } from "../shared/interaction-outcome.ts";
 import { randomBytes } from "node:crypto";
 import type { EventBus } from "./event-bus.ts";
 import type { MessageStore } from "./message-store.ts";
@@ -524,7 +525,6 @@ export class RunManager {
       this.markCancelled(run, "during execution", "运行已取消。");
       return;
     }
-    run.status = "completed";
     run.completedAt = new Date().toISOString();
     this.chunkBuffers.delete(run.id);
     this.lastToolNames.delete(run.id);
@@ -537,6 +537,8 @@ export class RunManager {
       ...(runResult.rawOutput ? { rawOutput: runResult.rawOutput } : {}),
       ...(runResult.deliveryGuard ? { deliveryGuard: runResult.deliveryGuard } : {}),
     });
+    const aborted = outcome.outcome === "aborted" && isInteractionAbort(outcome.reason);
+    run.status = aborted ? "failed" : "completed";
     run.outcome = outcome;
 
     // 清洗必须**前置到所有输出之前**：activity（run.activity 事件 + 落盘过程区）、
@@ -551,7 +553,7 @@ export class RunManager {
     const updated = this.options.messages.update(run.resultMessageId, {
       content: settledContent,
       status: outcome.outcome === "ok" ? "done" : "error",
-      runStatus: "completed",
+      runStatus: run.status,
       runOutcome: safeOutcome.outcome,
       runOutcomeDetail: safeOutcome,
       ...this.settleProcessFields(run),
@@ -582,7 +584,7 @@ export class RunManager {
         error: safeOutcome.message ?? safeOutcome.reason ?? safeOutcome.outcome,
         interactionMode: run.interactionMode,
         runOutcome: safeOutcome.outcome,
-        reasonCode: safeOutcome.reason === "send_unknown" ? "send_unknown" : undefined,
+        reasonCode: safeOutcome.reason === "send_unknown" || isInteractionAbort(safeOutcome.reason) ? safeOutcome.reason : undefined,
       });
       this.startNext(run.agentId);
       this.releaseRun(run);

@@ -440,6 +440,8 @@ Runtimes advertise native slash commands through the ACP `available_commands_upd
 
 The composer stores an `ApprovalMode` on each user message, and `RunManager` copies it to result messages so downstream handoffs preserve the same choice. In `ask` mode, `AgentSession` publishes a `permission.requested` event and keeps the ACP request pending until the local HTTP approval endpoint resolves it. In `full-access` mode, ACP requests are approved automatically for that task. Both modes select ACP one-time decisions only. Interrupting or stopping a run rejects and clears any pending request. Permission and elicitation requests also expire after 30 minutes so abandoned agent turns cannot wait forever. Elicitation uses separate `elicitation.requested` and `elicitation.resolved` events and `/api/elicitations/resolve`, so user input is not treated as a security approval.
 
+A transport response does not answer a pending request. Before cleanup, AgentSession freezes unanswered input and approval requests. On an otherwise successful return, these produce a failed task with an aborted outcome and a reason code (`input_unanswered` or `approval_unanswered`). Input cancellation, decline, and interaction expiry remain non-successful even if the adapter subsequently returns text. Only the first valid response to a live request is accepted. The message retains the deliverable question, not raw approval arguments; neither completion routing nor supervision runs on an abort.
+
 ## Activity Stream
 
 Activity events are derived from runtime stream output or ACP session updates and shown inside the reply card:

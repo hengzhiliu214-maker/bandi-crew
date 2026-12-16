@@ -21,6 +21,7 @@ import { redactStringWithFragments } from "./body-redaction.ts";
 import { containsPrivateRoutingContext, sanitizeAgentVisibleReply } from "./agent-prompt.ts";
 import type { DeliveryGuardResult } from "./run-outcome.ts";
 import { isCleanFinalAnswer } from "./claude-output-detector.ts";
+import { hasFormAnswer, interactionAborts, type InteractionAbortReason } from "../shared/interaction-outcome.ts";
 import { EventBus } from "./event-bus.ts";
 import type { SessionStore } from "./session-store.ts";
 
@@ -264,6 +265,8 @@ export type AgentSessionOptions = {
 type ActiveRun = {
   runId: string;
   cancellationRequested?: boolean;
+  settling?: boolean;
+  abort?: { reason: InteractionAbortReason; question?: string };
   child: {
     kill: () => void;
     pid: number;
@@ -708,6 +711,7 @@ export class AgentSession {
 
   stop(): void {
     if (this.activeRun) {
+      this.freezeInteractions(this.activeRun);
       this.settlePendingPermissions(this.activeRun.runId, "reject");
       this.settlePendingElicitations(this.activeRun.runId, { action: "cancel" });
       // Terminate entire process tree (same behavior as interrupt)
@@ -726,6 +730,7 @@ export class AgentSession {
       return false;
     }
 
+    this.freezeInteractions(this.activeRun);
     this.settlePendingPermissions(runId, "reject");
     this.settlePendingElicitations(runId, { action: "cancel" });
     this.activeRun.cancellationRequested = true;
@@ -798,7 +803,11 @@ export class AgentSession {
 
   resolvePermission(requestId: string, decision: PermissionDecision): boolean {
     const pending = this.pendingPermissionStates.get(requestId);
-    if (!pending) return false;
+    if (!pending || !this.canRespond(pending.permission.runId)) return false;
+    if (Date.now() >= Date.parse(pending.permission.expiresAt)) {
+      this.expirePermission(requestId, pending);
+      return false;
+    }
     this.processedInteractive.add(requestId);
     this.settlePendingPermission(requestId, pending, decision);
     return true;
@@ -806,10 +815,79 @@ export class AgentSession {
 
   resolveElicitation(requestId: string, response: ElicitationResponse): boolean {
     const pending = this.pendingElicitationStates.get(requestId);
-    if (!pending) return false;
+    if (!pending || !this.canRespond(pending.elicitation.runId)) return false;
+    if (Date.now() >= Date.parse(pending.elicitation.expiresAt)) {
+      this.expireElicitation(requestId, pending);
+      return false;
+    }
+    if (response.action === "accept" && !hasFormAnswer(pending.elicitation, response.content)) return false;
+    if (response.action !== "accept") {
+      this.recordAbort(pending.elicitation.runId, response.action === "cancel" ? "input_cancelled" : "input_declined",
+        pending.elicitation.message);
+    }
     this.processedInteractive.add(requestId);
     this.settlePendingElicitation(requestId, pending, response);
     return true;
+  }
+
+  private canRespond(runId: string): boolean {
+    return this.activeRun?.runId === runId && !this.activeRun.settling && !this.activeRun.cancellationRequested;
+  }
+
+  private recordAbort(runId: string, reason: InteractionAbortReason, question?: string): void {
+    if (this.activeRun?.runId !== runId) return;
+    this.activeRun.abort ??= { reason, question };
+  }
+
+  // Freeze before awaiting session persistence or publishing cleanup. Resolving
+  // a transport promise is not evidence of a user decision.
+  private freezeInteractions(active: ActiveRun): void {
+    if (active.settling) return;
+    active.settling = true;
+    const now = Date.now();
+    for (const { elicitation } of this.pendingElicitationStates.values()) {
+      if (elicitation.runId === active.runId) {
+        active.abort ??= {
+          reason: now >= Date.parse(elicitation.expiresAt) ? "input_expired" : "input_unanswered",
+          question: elicitation.message,
+        };
+      }
+    }
+    for (const { permission } of this.pendingPermissionStates.values()) {
+      if (permission.runId === active.runId) {
+        active.abort ??= { reason: now >= Date.parse(permission.expiresAt) ? "approval_expired" : "approval_unanswered" };
+      }
+    }
+  }
+
+  private abortedResult(
+    abort: NonNullable<ActiveRun["abort"]>, runIndex: number, sessionId: string | null, guarded?: string,
+  ): RunResult {
+    const { reason, question } = abort;
+    const message = interactionAborts[reason];
+    // An echoed question may already be redacted at source. Only reuse the
+    // answer stream after both delivery guards passed. Never copy rawInput.
+    const detail = guarded === undefined
+      ? question && this.scrubAgainstProducedBodies(question)
+      : question === REJECTED_PLACEHOLDER ? guarded : question;
+    const safe = detail && isCleanFinalAnswer(detail) && !containsPrivateRoutingContext(detail)
+      ? detail.slice(0, 2000) : "";
+    return {
+      content: safe ? message + "\n" + safe : message,
+      failure: { category: "aborted", reason, message },
+      runIndex, sessionId: sessionId ?? undefined,
+      ...(guarded !== undefined ? { deliveryGuard: "passed" } : {}),
+    };
+  }
+
+  private expirePermission(id: string, pending: PendingPermissionState): void {
+    this.recordAbort(pending.permission.runId, "approval_expired");
+    this.settlePendingPermission(id, pending, "reject", "审批请求已过期，操作未获批准。");
+  }
+
+  private expireElicitation(id: string, pending: PendingElicitationState): void {
+    this.recordAbort(pending.elicitation.runId, "input_expired", pending.elicitation.message);
+    this.settlePendingElicitation(id, pending, { action: "cancel" }, "用户输入请求已过期。");
   }
 
   private executeRun(
@@ -849,6 +927,7 @@ export class AgentSession {
     };
 
     let observedEffect = false;
+    let starting = true;
     const handle = this.options.runtime.run({
       agentId: this.id,
       poolKey: `${this.options.conversationId}:${this.id}`,
@@ -890,12 +969,20 @@ export class AgentSession {
           ...(info.messageId ? { messageId: info.messageId } : {}),
         });
       },
-      requestPermission: (request) => { observedEffect = true; return this.requestPermission(runId, request); },
+      requestPermission: async (request) => {
+        observedEffect = true;
+        if (starting) await Promise.resolve(); // synchronous adapter: wait for activeRun
+        return this.requestPermission(runId, request);
+      },
       notePermissionRawInput: (requestId, rawInput) => {
         // 只用于重发时的重新判定，不进入任何对外事件。
         this.permissionRawInputs.set(`${runId}:${requestId}`, rawInput);
       },
-      requestElicitation: (request) => { observedEffect = true; return this.requestElicitation(runId, request); },
+      requestElicitation: async (request) => {
+        observedEffect = true;
+        if (starting) await Promise.resolve(); // synchronous adapter: wait for activeRun
+        return this.requestElicitation(runId, request);
+      },
       // 本轮已产生正文的快照：交互请求在运行中途发出，源头据此脱敏。
       producedAnswerText: () => this.producedBodyText(),
       // 逐片段提供：ACP 侧清洗必须按消息边界匹配，不能用拼接后的整串。
@@ -952,8 +1039,9 @@ export class AgentSession {
         this.pendingActivities.push(activity);
       },
     });
-    this.activeRun = { runId, child: handle.process };
-
+    const active: ActiveRun = { runId, child: handle.process };
+    this.activeRun = active;
+    starting = false;
     handle.sessionId.then((sessionId) => {
       if (sessionId && this.activeRun?.runId === runId) {
         this.publish({
@@ -969,6 +1057,7 @@ export class AgentSession {
 
     return handle.result
       .then(async (result) => {
+        this.freezeInteractions(active);
         const sessionId = await handle.sessionId;
         if (sessionId) {
           this.persistSession(sessionId);
@@ -1026,6 +1115,9 @@ export class AgentSession {
         // 普通说明），结构化终态必须原样上送，不能只凭正文判断成功。
         const failure = handle.terminalFailure ? await handle.terminalFailure.catch(() => null) : null;
         const rawOutput = handle.rawOutput ? await handle.rawOutput.catch(() => "") : "";
+        if (active.abort && (!failure || failure.category?.trim().toLowerCase() === "ok") && deliveryGuard === "passed") {
+          return this.abortedResult(active.abort, runIndex, sessionId, guarded);
+        }
         return {
           content: guarded,
           sessionId: sessionId ?? undefined,
@@ -1036,6 +1128,7 @@ export class AgentSession {
         };
       })
       .catch(async (error: unknown) => {
+        this.freezeInteractions(active);
         // Even on failure, save the sessionId if one was generated.
         // This allows the conversation to continue after errors (e.g., rate limits).
         const sessionId = await handle.sessionId;
@@ -1059,7 +1152,7 @@ export class AgentSession {
 
         // ACP reports a rejected permission as a cancelled turn. Keep the
         // agent available for the next task instead of leaving it in error.
-        if (isAgentRunCancelledError(error) || cancellationRequested) {
+        if (isAgentRunCancelledError(error) || cancellationRequested || (active.abort && handle.sendPhase === "response")) {
           this.setStatus("idle");
         } else if (this.status !== "idle") {
           this.setStatus("error");
@@ -1079,6 +1172,9 @@ export class AgentSession {
           throw Object.assign(exception, { terminalFailure: { ...failure, ...facts } });
         }
         if (cancellationRequested || isAgentRunCancelledError(error)) throw error;
+        if (active.abort && phase === "response") {
+          return this.abortedResult(active.abort, runIndex, sessionId);
+        }
         // Restore/model notices are progress frames, not proof of a prompt call.
         if (phase === "setup" && handle.promptCalls === 0) {
           throw Object.assign(exception, { terminalFailure: {
@@ -1135,7 +1231,7 @@ export class AgentSession {
   }
 
   private requestPermission(runId: string, request: AgentPermissionRequest): Promise<PermissionDecision> {
-    if (this.activeRun?.runId !== runId) {
+    if (!this.canRespond(runId)) {
       return Promise.resolve("reject");
     }
 
@@ -1165,7 +1261,7 @@ export class AgentSession {
       const timer = setTimeout(() => {
         const pending = this.pendingPermissionStates.get(permission.id);
         if (!pending) return;
-        this.settlePendingPermission(permission.id, pending, "reject", "审批请求已过期，操作未获批准。");
+        this.expirePermission(permission.id, pending);
       }, timeoutMs);
       this.pendingPermissionStates.set(permission.id, { permission, resolve, timer });
       this.publish({
@@ -1191,7 +1287,7 @@ export class AgentSession {
   }
 
   private requestElicitation(runId: string, request: AgentElicitationRequest): Promise<ElicitationResponse> {
-    if (this.activeRun?.runId !== runId) {
+    if (!this.canRespond(runId)) {
       return Promise.resolve({ action: "cancel" });
     }
 
@@ -1217,7 +1313,7 @@ export class AgentSession {
       const timer = setTimeout(() => {
         const pending = this.pendingElicitationStates.get(id);
         if (!pending) return;
-        this.settlePendingElicitation(id, pending, { action: "cancel" }, "用户输入请求已过期。");
+        this.expireElicitation(id, pending);
       }, timeoutMs);
       this.pendingElicitationStates.set(id, { elicitation, resolve, timer });
       // 交互请求必须立即可见（否则用户无法作答、运行卡到超时）。

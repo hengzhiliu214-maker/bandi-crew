@@ -1,3 +1,4 @@
+import { hasFormAnswer } from "../shared/interaction-outcome.ts";
 import { modelRejection, selectableModels } from "../shared/model-policy.ts";
 import { CSSProperties, FormEvent, KeyboardEvent, MouseEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { renderMarkdown, LOCAL_PATH_LINK_CLASS } from "./markdown-renderer.ts";
@@ -3035,7 +3036,7 @@ function ElicitationPanel(props: {
       const value = values[name];
       const isEmpty = value === "" || (Array.isArray(value) && value.length === 0);
       if (required.has(name) && isEmpty) {
-        setError(`请填写“${field.title || name}”`);
+        setError(field.title === "［内容未交付］" ? "请填写或选择有效答案。" : `请填写“${field.title || name}”`);
         return;
       }
       if (isEmpty) continue;
@@ -3069,6 +3070,10 @@ function ElicitationPanel(props: {
       content[name] = value;
     }
 
+    if (!hasFormAnswer(props.elicitation, content)) {
+      setError("请填写或选择有效答案。");
+      return;
+    }
     setError(null);
     props.onResponse({ action: "accept", content });
   }
@@ -3078,7 +3083,7 @@ function ElicitationPanel(props: {
       <span className="elicitationIcon" aria-hidden="true">?</span>
       <form className="elicitationForm" onSubmit={submit}>
         <strong>{props.agentLabel} 需要你的输入</strong>
-        <span>{props.elicitation.message}</span>
+        {props.elicitation.message !== "［内容未交付］" && <span>{props.elicitation.message}</span>}
         {formSchema.title ? <h4>{formSchema.title}</h4> : null}
         {formSchema.description ? <small>{formSchema.description}</small> : null}
         {fields.map(([name, field]) => (
@@ -3108,11 +3113,15 @@ function ElicitationField(props: {
   value: string | number | boolean | string[] | undefined;
   onChange: (value: string | number | boolean | string[]) => void;
 }) {
-  const label = props.field.title || props.name;
   const options = props.field.enum?.map((value) => ({ const: value, title: value }))
     ?? props.field.oneOf
     ?? (props.field.items?.enum?.map((value) => ({ const: value, title: value }))
       ?? props.field.items?.anyOf);
+  // When an echoed question was redacted, use only the already public
+  // option labels. Never recover the original from transport metadata.
+  const label = props.field.title === "［内容未交付］"
+    ? options?.map(option => option.title).join(" / ") || props.name
+    : props.field.title || props.name;
   const isMulti = props.field.type === "array";
 
   return (

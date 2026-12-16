@@ -1,3 +1,4 @@
+import { hasFormAnswer } from "../shared/interaction-outcome.ts";
 import { reconcileDispatch } from "../core/dispatch-evidence.ts";
 import { modelRejection } from "../shared/model-policy.ts";
 import fs from "node:fs";
@@ -1666,6 +1667,13 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const ctx = contextForTarget(resolveTarget(url));
+      if (response.action === "accept") {
+        const pending = ctx?.pendingElicitations().find(item => item.id === requestId);
+        if (pending && !hasFormAnswer(pending, response.content)) {
+          sendJson(res, 400, { ok: false, message: "Please submit a valid answer." });
+          return;
+        }
+      }
       if (!ctx?.resolveElicitation(requestId, response)) {
         sendJson(res, 404, { ok: false, message: "Elicitation request is no longer pending." });
         return;

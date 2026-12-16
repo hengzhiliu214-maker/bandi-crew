@@ -839,7 +839,7 @@ export type RuntimeEvent =
   | { type: "run.completed"; workspaceId?: string; conversationId: string; agentId: AgentId; runId: string; resultMessageId: string; suppressFollowupRouting?: boolean }
   | {
       type: "run.failed";
-      reasonCode?: "send_unknown" | "before_send";
+      reasonCode?: "send_unknown" | "before_send" | import("./interaction-outcome.ts").InteractionAbortReason;
       promptCalls?: 0 | 1;
       bindingChanged?: boolean;
       workspaceId?: string;

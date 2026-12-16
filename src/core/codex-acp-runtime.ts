@@ -60,12 +60,28 @@ export function classifyCodexAnswerChunk(
   return undefined;
 }
 
+// Codex marks a supplemental note with the question it belongs to, but
+// may omit schema.required. A note on its own is not a choice.
+const normalizeCodexElicitation: NonNullable<AcpRuntimeDefinition["normalizeElicitation"]> = (request) => {
+  const schema = request.requestedSchema;
+  const fields = schema?.properties;
+  if (!fields || request.mode !== "form") return request;
+  const required = new Set(schema.required ?? []);
+  for (const field of Object.values(fields)) {
+    const meta = (field as { _meta?: { codex?: { role?: string; questionId?: string } } })._meta?.codex;
+    const key = meta?.questionId;
+    if (meta?.role === "user_note" && key && fields[key]?.oneOf?.length) required.add(key);
+  }
+  return required.size ? { ...request, requestedSchema: { ...schema, required: [...required] } } : request;
+};
+
 export const CODEX_ACP: AcpRuntimeDefinition = {
   kind: "codex",
   displayName: "Codex",
   buildCommand: buildCodexAcpCommand,
   agentIdEnvNames: ["CODEX_AGENT_ID"],
   envForRun: codexAcpEnvForRun,
+  normalizeElicitation: normalizeCodexElicitation,
   isDiagnosticMessage: isCodexDiagnosticMessage,
   classifyAnswerChunk: classifyCodexAnswerChunk,
 };
