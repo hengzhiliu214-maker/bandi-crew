@@ -275,3 +275,38 @@ test("42 escaped duplicate sequence fails closed", t => {
   assert.equal(log.read().badLines, 1);
   assert.throws(() => log.append({ kind: "run.started", occurredAt: "now", agentId: "a", conversationId: "c", workspaceId: "w", runId: "r", source: "runtime" }), /ORBIT_DATA/);
 });
+
+
+test("46 now snapshot exposes pending request sets, reasonCode/promptCalls and health via HTTP", async t => {
+  const baseDir = root(t), eventLog = new BrainEventLog(join(baseDir, "events"));
+  let time = Date.parse("2026-12-16T04:00:00.000Z");
+  const observer = new RunObserver(null, () => time);
+  const door = createBrainDoor({ baseDir, eventLog, observer } as Parameters<typeof createBrainDoor>[0]);
+  t.after(door.stop);
+  const ws = "w", conv = "c", agent = "a";
+  const send = (event: unknown) => door.observeEvent(event);
+  send({ type: "message.created", workspaceId: ws, conversationId: conv,
+    message: { id: "m1", runId: "r1", agentId: agent, kind: "agent", content: "", status: "running", runStatus: "running",
+      createdAt: "2026-12-16T04:00:00.000Z", startedAt: "2026-12-16T04:00:00.000Z" } });
+  send({ type: "permission.requested", workspaceId: ws, conversationId: conv,
+    permission: { id: "p1", kind: "execute", runId: "r1", agentId: agent, conversationId: conv } });
+  send({ type: "permission.requested", workspaceId: ws, conversationId: conv,
+    permission: { id: "p2", kind: "execute", runId: "r1", agentId: agent, conversationId: conv } });
+  send({ type: "elicitation.requested", workspaceId: ws, conversationId: conv,
+    elicitation: { id: "e1", runId: "r1", agentId: agent, conversationId: conv, message: "input" } });
+  send({ type: "elicitation.resolved", workspaceId: ws, conversationId: conv, requestId: "e1" });
+  send({ type: "run.failed", workspaceId: ws, conversationId: conv, agentId: agent, runId: "r2",
+    error: "prepare failed", runOutcome: "aborted", reasonCode: "before_send", promptCalls: 0, bindingChanged: true });
+  let body!: { running: Array<Record<string, unknown>>; recentAbnormal: Array<Record<string, unknown>>; pendingCards: unknown[]; health: unknown };
+  await door.handle({ method: "GET" } as never, new URL("http://localhost/api/brain/now"), {} as never,
+    (_, status, payload) => { assert.equal(status, 200); body = payload as typeof body; });
+  const row = body.running.find(item => item.runId === "r1")!;
+  assert.deepEqual(row.pendingApprovals, ["p1", "p2"], "审批请求按集合返回，不因 stage 推断");
+  assert.deepEqual(row.pendingInputs, [], "已解决的输入请求已移除");
+  const failed = body.recentAbnormal.find(item => item.runId === "r2")!;
+  assert.equal(failed.reasonCode, "before_send");
+  assert.equal(failed.promptCalls, 0);
+  assert.equal(failed.bindingChanged, true);
+  assert.ok(Array.isArray(body.pendingCards));
+  assert.ok(body.health && typeof body.health === "object");
+});

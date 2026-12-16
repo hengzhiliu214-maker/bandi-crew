@@ -6646,49 +6646,15 @@ button:active:not(:disabled) {
   body,
   #root,
   .shell {
-    min-width: 1180px;
+    min-width: 0;
     height: 100%;
     color: var(--text-primary);
     background: #fff;
     letter-spacing: 0;
   }
 
-  .shell {
-    grid-template-columns: 288px minmax(0, 1fr) !important;
-  }
-
-  .shell.sidebarCollapsed {
-    grid-template-columns: 0 minmax(0, 1fr) !important;
-  }
-
-  /* 预览面板第三栏（issue #165）：面板打开时扩展为三栏；列宽用 App 写入的
-     --preview-width（拖拽可调），未写入时退回响应式 clamp。窄视口（≤920px）
-     下 App 不挂该类，面板转浮层。 */
-  .shell.previewOpen {
-    grid-template-columns: 288px minmax(0, 1fr) var(--preview-width, clamp(300px, 34vw, 480px)) !important;
-  }
-
-  .shell.sidebarCollapsed.previewOpen {
-    grid-template-columns: 0 minmax(0, 1fr) var(--preview-width, clamp(300px, 34vw, 480px)) !important;
-  }
-
-  /* 指令链面板（工作树）：与预览面板同为附加栏，DOM 顺序在预览之前，
-     故同开时占第三栏、预览顺延第四栏。窄视口下 App 不挂该类，面板转浮层。 */
-  .shell.graphOpen {
-    grid-template-columns: 288px minmax(0, 1fr) var(--graph-width, clamp(340px, 30vw, 460px)) !important;
-  }
-
-  .shell.sidebarCollapsed.graphOpen {
-    grid-template-columns: 0 minmax(0, 1fr) var(--graph-width, clamp(340px, 30vw, 460px)) !important;
-  }
-
-  .shell.previewOpen.graphOpen {
-    grid-template-columns: 288px minmax(0, 1fr) var(--graph-width, clamp(340px, 30vw, 460px)) var(--preview-width, clamp(300px, 34vw, 480px)) !important;
-  }
-
-  .shell.sidebarCollapsed.previewOpen.graphOpen {
-    grid-template-columns: 0 minmax(0, 1fr) var(--graph-width, clamp(340px, 30vw, 460px)) var(--preview-width, clamp(300px, 34vw, 480px)) !important;
-  }
+  /* 列宽统一由 App 的 resolvePanelLayout 计算并写入 inline grid-template-columns：
+     聊天正文始终保留最小可操作宽度；放不下的右侧面板/预览转浮层，不强制 1180px。 */
 
   .sidebar {
     padding: 0;
@@ -8533,3 +8499,328 @@ button:active:not(:disabled) {
 .quotaWindow progress::-moz-progress-bar { background: var(--accent); }
 .quotaWallet + .quotaWallet, .quotaGroup + .quotaGroup { padding-top: 10px; border-top: 1px solid var(--border-light); }
 .quotaNumber, .quotaWallet strong { display: block; font-size: 18px; margin: 4px 0; }
+
+/* ── 可信首屏补充样式 ─────────────────────────────────────── */
+
+.nowBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-light);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.nowBanner strong {
+  font-size: 12.5px;
+}
+.nowBanner.stale {
+  color: var(--error);
+  background: var(--error-subtle);
+  border-bottom-color: var(--error-border);
+}
+.nowBanner.warning {
+  color: var(--warning);
+  background: var(--warning-subtle);
+  border-bottom-color: var(--warning-border);
+}
+.nowBanner.degraded {
+  color: var(--warning);
+  background: var(--warning-subtle);
+  border-bottom-color: var(--warning-border);
+}
+.nowBanner span {
+  color: var(--text-secondary);
+}
+.nowHealthReasonList {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+}
+
+.nowWaitBadge,
+.nowLongToolBadge,
+.nowFactBadge {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  white-space: nowrap;
+}
+.nowWaitBadge {
+  background: var(--warning-subtle);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+  font-weight: 600;
+}
+.nowLongToolBadge {
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+.nowFactBadge {
+  background: var(--bg-muted);
+  border: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.nowQueueInfo,
+.nowCancelInfo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.nowQueueInfo {
+  background: var(--bg-muted);
+  border: 1px solid var(--border-light);
+  color: var(--text-secondary);
+}
+.nowCancelInfo {
+  background: var(--warning-subtle);
+  border: 1px solid var(--warning-border);
+  color: var(--warning);
+}
+.nowBoundaryNote {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  background: var(--bg-muted);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+}
+.nowUnknownNote {
+  color: var(--text-secondary);
+  background: var(--bg-muted);
+  border-color: var(--border);
+}
+
+.nowPendingCard {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+.nowPendingSummary {
+  position: relative;
+  display: block;
+  padding: 10px 12px 10px 28px;
+  cursor: pointer;
+  list-style: none;
+}
+.nowPendingSummary::-webkit-details-marker {
+  display: none;
+}
+.nowPendingSummary::before {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  content: "▸";
+  color: #92400e;
+  font-size: 11px;
+}
+.nowPendingCard[open] > .nowPendingSummary::before {
+  content: "▾";
+}
+.nowPendingHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.nowPendingReasons {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+.nowPendingSummary .nowPendingMeta {
+  margin-top: 4px;
+}
+.nowPendingDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid rgba(180, 83, 9, 0.25);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.nowPendingDetailGrid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+}
+.nowPendingDetailGrid > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.nowPendingDetailGrid dt {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+.nowPendingDetailGrid dd {
+  margin: 0;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.nowPendingBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.nowPendingBlock > strong {
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+.nowPendingBlocked {
+  color: var(--error);
+  background: var(--error-subtle);
+  border: 1px solid var(--error-border);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+}
+.nowPendingList {
+  margin: 0;
+  padding-left: 18px;
+}
+.nowPendingList li {
+  margin: 2px 0;
+}
+.nowPendingList code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+.nowPendingEvidence {
+  display: block;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+.nowPendingRoundNote {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.nowPendingOrigin {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  border-top: 1px dashed rgba(180, 83, 9, 0.25);
+  padding-top: 6px;
+}
+.nowMuted {
+  color: var(--text-muted);
+}
+
+.nowGlossary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-light);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.nowHealthLine {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nowHealthLine strong {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.nowHealthLine.degraded strong {
+  color: var(--warning);
+}
+.nowGlossaryDetails summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.nowGlossaryDetails ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+}
+.nowGlossaryDetails li {
+  margin: 3px 0;
+}
+
+@media (max-width: 1180px) and (min-width: 900px) {
+  .nowSectionHead {
+    flex-wrap: wrap;
+  }
+  .nowPendingDetailGrid {
+    grid-template-columns: 1fr;
+  }
+  .nowPanelMeta {
+    gap: 4px 8px;
+    padding-inline: 10px;
+  }
+  .nowPanelScroll {
+    padding: 10px;
+  }
+}
+
+/* 窄桌面（900–1180）标题/输入区按剩余宽度收缩换行，避免控件竖排或遮挡正文。 */
+@media (max-width: 1180px) and (min-width: 861px) {
+  .conversationHeader {
+    min-height: 48px;
+    padding: 6px 14px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    gap: 6px;
+  }
+  .conversationHeaderLeft {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+  .conversationHeaderRight {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    min-width: 0;
+  }
+  .conversationHeaderRight .headerMeta,
+  .conversationHeaderRight .t-avatar-group,
+  .conversationHeaderRight .t-avatar {
+    display: none;
+  }
+  .conversationHeader h1 {
+    max-width: 100%;
+  }
+  .conversationBreadcrumb {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .messages {
+    padding: 20px 18px 26px;
+  }
+  .composer {
+    padding: 10px 14px 12px;
+  }
+  .composerModeRow {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .composerActions {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .composerActions button {
+    white-space: nowrap;
+  }
+  .analysisHeader,
+  .analysisScroll {
+    padding-inline: 20px;
+  }
+}

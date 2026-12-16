@@ -22,6 +22,7 @@ import { WorkAnalysisPanel } from "./WorkAnalysisPanel.tsx";
 import { GraphPanel } from "./GraphPanel.tsx";
 import { QuotaPanel } from "./QuotaPanel.tsx";
 import { NowPanel } from "./NowPanel.tsx";
+import { resolvePanelLayout } from "./panel-layout.ts";
 import { extractTaskSummaryFromMessages, resolveRightPanelTab, type RightPanelTab } from "./now-panel-model.ts";
 import { FilePreviewPanel } from "./FilePreviewPanel.tsx";
 import * as TDesign from "tdesign-react";
@@ -263,7 +264,7 @@ export function App() {
   // 预览面板宽度（issue #165 跟进）：与侧边栏宽度同一套持久化 + clamp 模式，
   // 经 --preview-width 同时驱动第三栏列宽与窄视口浮层宽度。
   const [previewWidth, setPreviewWidth] = useState(() => loadPreviewWidth());
-  const isCompactViewport = useMediaQueryActive("(max-width: 920px)");
+  const viewportWidth = useViewportWidth();
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   /** 附件上传生命周期：上下文版本绑定的上传计数与附件槽位（PR #147 M1 竞态修复）。 */
   const attachmentUploadLifecycleRef = useRef(createAttachmentUploadLifecycle());
@@ -2039,18 +2040,28 @@ export function App() {
     }
   }
 
-  // 预览面板作为第三栏（previewOpen 类，宽度由 styles.css 定义）；窄视口
-  // （≤920px）下不挂类，面板转为浮层，不占用网格列。
-  const previewColumnActive = previewPath !== null && !isCompactViewport;
-  const graphColumnActive = graphPanelVisible && activeView === "conversation" && !isCompactViewport;
+  // 桌面/窄屏共用一套列宽规则：聊天正文始终保留最小宽度；
+  // 放不下的右侧面板/预览转为浮层，而不是把正文挤没或强制 min-width。
+  const panelLayout = resolvePanelLayout({
+    viewportWidth,
+    sidebarCollapsed,
+    sidebarWidth,
+    graphPanelVisible: graphPanelVisible && activeView === "conversation",
+    previewOpen: previewPath !== null,
+    previewWidth,
+  });
+  const previewColumnActive = previewPath !== null && panelLayout.previewColumn;
+  const graphColumnActive = graphPanelVisible && activeView === "conversation" && panelLayout.graphColumn;
+  const graphOverlay = graphPanelVisible && activeView === "conversation" && panelLayout.graphOverlay;
+  const previewOverlay = previewPath !== null && panelLayout.previewOverlay;
 
   return (
     <main
       className={`shell ${sidebarCollapsed ? "sidebarCollapsed" : ""}${previewColumnActive ? " previewOpen" : ""}${graphColumnActive ? " graphOpen" : ""}`}
       style={{
-        gridTemplateColumns: sidebarCollapsed ? "0 minmax(0, 1fr)" : `${sidebarWidth}px minmax(0, 1fr)`,
-        "--sidebar-resize-left": `${sidebarWidth}px`,
-        ...(previewPath ? { "--preview-width": `${previewWidth}px` } : {}),
+        gridTemplateColumns: panelLayout.columns.join(" "),
+        "--sidebar-resize-left": `${panelLayout.sidebarWidth}px`,
+        ...(previewPath ? { "--preview-width": `${panelLayout.previewWidth}px` } : {}),
       } as CSSProperties}
     >
       <aside className="sidebar" aria-label="工作区导航" aria-hidden={sidebarCollapsed}>
@@ -2155,7 +2166,7 @@ export function App() {
                     {isWorkspaceConversationOpen ? (
                       <div className="navList conversationList">
                         {(conversationsByWorkspace[ws.id] ?? []).map((conv) => {
-                          const runningLabel = getConversationRunningLabel(state.runningSummaries, state.agents, ws.id, conv.id);
+                          const runningLabel = getConversationRunningLabel(state.runningSummaries, state.agents, ws.id, conv.id, state.workspace.id);
                           return (
                             <div className={`conversationRow ${conv.id === state.conversation.id ? "active" : ""}`} key={conv.id}>
                             {editingConversationId === conv.id ? (
@@ -2731,7 +2742,7 @@ export function App() {
       )}
       {graphPanelVisible && activeView === "conversation" ? (
         <aside
-          className={`graphPanel${isCompactViewport ? " overlay" : ""}`}
+          className={`graphPanel${graphOverlay ? " overlay" : ""}`}
           aria-label={rightPanelTab === "quota" ? "额度看板" : rightPanelTab === "now" ? "现在看板" : "指令链工作树"}
         >
           <header className="rightPanelHeader">
@@ -2789,7 +2800,7 @@ export function App() {
               conversationId={state.conversation.id}
               liveSignature={graphLiveSignature}
               onSessionsIssueChange={setSessionDataIssue}
-              overlay={isCompactViewport}
+              overlay={graphOverlay}
               embedded
               onLocateMessage={handleGraphLocateMessage}
               onClose={handleGraphPanelClose}
@@ -2801,7 +2812,7 @@ export function App() {
         <FilePreviewPanel
           path={previewPath}
           workspaceId={state.workspace.id}
-          overlay={isCompactViewport}
+          overlay={previewOverlay}
           onClose={() => setPreviewPath(null)}
           onReveal={(path) => { void revealLocalPath(path); }}
           onOpenPath={(path) => setPreviewPath(path)}
@@ -5416,6 +5427,7 @@ export function getConversationRunningLabel(
   agents: AgentState[],
   workspaceId: string,
   conversationId: string,
+  currentWorkspaceId?: string,
 ): string | null {
   const summary = summaries.find(
     (r) => r.workspaceId === workspaceId && r.conversationId === conversationId,
@@ -5425,7 +5437,10 @@ export function getConversationRunningLabel(
   }
 
   const labelsById = new Map(agents.map((agent) => [agent.id, agent.label]));
-  const labels = [...new Set(summary.runningAgentIds)].map((agentId) => labelsById.get(agentId) ?? agentId);
+  // agents 只属于当前工作区；给其他工作区配名时绝不借用同名席位，保留 ID。
+  const labelsOwnerMatches = currentWorkspaceId === undefined || currentWorkspaceId === workspaceId;
+  const labels = [...new Set(summary.runningAgentIds)].map((agentId) =>
+    labelsOwnerMatches ? labelsById.get(agentId) ?? agentId : agentId);
   return `数字员工正在工作：${labels.join("、")}`;
 }
 
@@ -5452,6 +5467,19 @@ function loadPreviewWidth(): number {
 }
 
 /** 响应式媒体查询状态：用于决定预览面板占第三栏还是转为浮层。 */
+function useViewportWidth(): number {
+  const [width, setWidth] = useState(() =>
+    typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 1440);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onChange = () => setWidth(window.innerWidth);
+    onChange();
+    window.addEventListener("resize", onChange);
+    return () => window.removeEventListener("resize", onChange);
+  }, []);
+  return width;
+}
+
 function useMediaQueryActive(query: string): boolean {
   const [active, setActive] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia(query).matches : false,

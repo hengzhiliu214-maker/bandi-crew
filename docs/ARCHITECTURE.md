@@ -554,6 +554,20 @@ Anonymous tool completions consume one same-name start in FIFO order. Pending
 approval or input takes precedence. A continuous long-tool interval over
 600 seconds produces an advisory event only. The separate `unknown` list
 contains unfinished observations from before restart, not live work.
+Each row also exposes `pendingApprovals` and `pendingInputs` request-id sets;
+terminal failure rows expose the controlled `reasonCode`, `promptCalls` and
+`bindingChanged` facts. The Now panel counts executing, queued and cancelling
+by lifecycle, derives waiting counts from the request sets (never from phase),
+keeps `unknown` separate, and renders pending cards from the full
+`describeCard` projection. `failed` is a compatibility shell, not proof that a
+task did not execute; the panel shows `reasonCode`/`promptCalls` and offers no
+automatic redispatch. `queuedAt` is message creation time, and monitor/log
+`failures` are failed-attempt counts rather than incident counts. Local
+elapsed seconds stop advancing when the snapshot is stale, a poll fails or the
+browser is offline; the request deadline and manual refresh abort a hung poll
+and resume with a fresh generation. Desktop columns share one rule that keeps
+chat at least 400px wide, with proportional sidebar/panel widths and overlay
+fallback for preview or panels that cannot fit.
 An unacknowledged decision gets one reminder event after 15 minutes, keyed
 by stage and decision index. It never changes the card.
 

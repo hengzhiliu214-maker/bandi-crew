@@ -78,3 +78,18 @@ test("handoff summaries use display names", () => {
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   assert.ok(getAgentHandoffSummary(agentMessage, source, agentsById)?.includes("蔡一平"));
 });
+
+
+test("running labels never borrow current workspace names for another workspace", () => {
+  const summaries: RunningSummary[] = [
+    { workspaceId: "ws2", conversationId: "conv2", runningAgentIds: ["implementation"] },
+  ];
+  assert.equal(
+    getConversationRunningLabel(summaries, agents, "ws2", "conv2", "ws1"),
+    "数字员工正在工作：implementation",
+  );
+  assert.equal(
+    getConversationRunningLabel(summaries, agents, "ws2", "conv2", "ws2"),
+    "数字员工正在工作：蔡一平",
+  );
+});

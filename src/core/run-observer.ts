@@ -52,10 +52,16 @@ export type RunObservation = {
   pendingInputs: string[];
   /** 运行实际使用的模型（来自会话快照，未知则不填）。 */
   model?: string;
-  /** 终态：completed / failed / cancelled。 */
+  /** 终态：completed / failed / cancelled / send_unknown / unknown。 */
   outcome?: string;
   /** 终态原因摘要，用于异常列表。 */
   reason?: string;
+  /** 受控原因码（send_unknown / before_send）；不等于“肯定未执行”。 */
+  reasonCode?: string;
+  /** 本地对运行时 prompt 的调用计数（0/1）；不是送达确认。 */
+  promptCalls?: 0 | 1;
+  /** 失败时是否发生会话绑定变化（来自结构化终态）。 */
+  bindingChanged?: boolean;
 };
 
 function validateObservation(row: RunObservation, file: string): void {
@@ -96,6 +102,13 @@ export type NowRow = {
   lastProgressAt?: string;
   outcome?: string;
   reason?: string;
+  reasonCode?: string;
+  promptCalls?: 0 | 1;
+  bindingChanged?: boolean;
+  /** 未解决的审批请求 ID（按请求集合派生，不能按 phase 计数）。 */
+  pendingApprovals: string[];
+  /** 未解决的输入请求 ID（按请求集合派生）。 */
+  pendingInputs: string[];
 };
 
 export type NowSnapshot = {
@@ -150,8 +163,12 @@ export class RunObserver {
         } else if (message.runStatus === "cancelling") observation.lifecycle = "cancelling";
         else if (message.runStatus === "completed" || message.runStatus === "failed" || message.runStatus === "cancelled") {
           observation.lifecycle = "terminal";
-          observation.outcome = message.runOutcomeDetail?.reason === "send_unknown" ? "send_unknown" : message.runStatus;
-          if (message.runOutcomeDetail?.message) observation.reason = message.runOutcomeDetail.message;
+          const detail = message.runOutcomeDetail;
+          observation.outcome = detail?.reason === "send_unknown" ? "send_unknown" : message.runStatus;
+          if (detail?.message) observation.reason = detail.message;
+          if (detail?.reason === "send_unknown" || detail?.reason === "before_send") observation.reasonCode = detail.reason;
+          if (detail?.promptCalls === 0 || detail?.promptCalls === 1) observation.promptCalls = detail.promptCalls;
+          if (typeof detail?.bindingChanged === "boolean") observation.bindingChanged = detail.bindingChanged;
         }
         return;
       }
@@ -222,6 +239,9 @@ export class RunObserver {
         observation.outcome = event.reasonCode === "send_unknown" ? "send_unknown" : "failed";
         observation.completedAt = observation.completedAt ?? new Date(this.now()).toISOString();
         observation.reason = event.error;
+        if (event.reasonCode) observation.reasonCode = event.reasonCode;
+        if (event.promptCalls === 0 || event.promptCalls === 1) observation.promptCalls = event.promptCalls;
+        if (typeof event.bindingChanged === "boolean") observation.bindingChanged = event.bindingChanged;
         observation.activeTools = [];
         return;
       }
@@ -515,6 +535,11 @@ function toRow(observation: RunObservation, nowMs: number): NowRow {
     ...(observation.lastProgressAt !== undefined ? { lastProgressAt: observation.lastProgressAt } : {}),
     ...(observation.outcome !== undefined ? { outcome: observation.outcome } : {}),
     ...(observation.reason !== undefined ? { reason: observation.reason } : {}),
+    ...(observation.reasonCode !== undefined ? { reasonCode: observation.reasonCode } : {}),
+    ...(observation.promptCalls !== undefined ? { promptCalls: observation.promptCalls } : {}),
+    ...(observation.bindingChanged !== undefined ? { bindingChanged: observation.bindingChanged } : {}),
+    pendingApprovals: [...observation.pendingApprovals],
+    pendingInputs: [...observation.pendingInputs],
   };
 }
 
