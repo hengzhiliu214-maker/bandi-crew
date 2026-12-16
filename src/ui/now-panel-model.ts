@@ -81,6 +81,22 @@ function asNonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+/** 部分运行时把通道和型号编码成 JSON 数组 ID；仅在看板展示时展开。 */
+function nowModelLabel(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const id = value.trim();
+    if (!id.startsWith("[")) return id || undefined;
+    try {
+      value = JSON.parse(id);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const parts = value.map(asNonEmptyString);
+  return parts.includes(undefined) ? undefined : parts.join("/");
+}
+
 function asNullableSeconds(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   return Math.max(0, Math.round(value));
@@ -112,7 +128,7 @@ function normalizeNowRow(raw: unknown): NowRow | null {
     stuck: record.stuck === true,
     toolRunning: record.toolRunning === true,
   };
-  const model = asNonEmptyString(record.model);
+  const model = nowModelLabel(record.model);
   if (model) row.model = model;
   const startedAt = asNonEmptyString(record.startedAt);
   if (startedAt) row.startedAt = startedAt;

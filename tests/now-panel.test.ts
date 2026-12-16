@@ -196,6 +196,33 @@ test("normalizeNowSnapshot: 校验 /api/brain/now 契约并容错坏行", () => 
   assert.equal(snap.recentAbnormal[0].reason, "超时退出");
 });
 
+test("normalizeNowSnapshot: 在跑和异常行展示通道/模型，不改原始 ID", () => {
+  const model = '["workbuddy-cn","deepseek-v4.1-flash"]';
+  const raw = {
+    running: [{ runId: "a", model }, { runId: "b", model: "  gpt-6.3-astra[high] " }],
+    recentAbnormal: [
+      { runId: "c", model: '  [" other ", " model-v2 "]  ' },
+      { runId: "d", model: ["vendor", "family", "variant"] },
+    ],
+  };
+  const snap = normalizeNowSnapshot(raw);
+  assert.ok(snap);
+  assert.deepEqual(snap.running.map((row) => row.model), ["workbuddy-cn/deepseek-v4.1-flash", "gpt-6.3-astra[high]"]);
+  assert.deepEqual(snap.recentAbnormal.map((row) => row.model), ["other/model-v2", "vendor/family/variant"]);
+  assert.equal(raw.running[0].model, model);
+});
+
+test("normalizeNowSnapshot: 空值、坏 JSON 和无效数组不拼出错误型号，也不丢行", () => {
+  const invalid = [undefined, null, "  ", '["cut",', "[]", '["a"," "]', '["a",null]', [["nested"]], {}, 42];
+  const snap = normalizeNowSnapshot({
+    running: invalid.map((model, i) => ({ runId: String(i), model })),
+    recentAbnormal: [{ runId: "ok", model: "vendor/model" }],
+  });
+  assert.ok(snap);
+  assert.deepEqual(snap.running.map((row) => row.model), invalid.map(() => undefined));
+  assert.equal(snap.recentAbnormal[0].model, "vendor/model");
+});
+
 test("computeLiveSeconds: 员工沉默时在跑任务数字随时间推进，异常终态保持冻结", () => {
   const receivedAt = 1_000_000;
   assert.equal(computeLiveSeconds(12, receivedAt, receivedAt + 4_200, true), 16);

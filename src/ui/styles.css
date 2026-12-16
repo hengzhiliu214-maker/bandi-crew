@@ -8366,6 +8366,12 @@ button:active:not(:disabled) {
   min-width: 0;
 }
 
+/* 模型和工具状态各占整行，中间两个时长并排。 */
+.nowMetricItem:first-child,
+.nowMetricItem:last-child {
+  grid-column: 1 / -1;
+}
+
 .nowMetricItem dt {
   font-size: 11px;
   color: var(--text-muted);
@@ -8382,7 +8388,9 @@ button:active:not(:disabled) {
   text-align: right;
 }
 
-.nowMetricMono {
+.nowMetricItem dd.nowMetricMono {
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 11px;
 }
