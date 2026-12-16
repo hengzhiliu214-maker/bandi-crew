@@ -56,6 +56,17 @@ export type RunObservation = {
   reason?: string;
 };
 
+function validateObservation(row: RunObservation, file: string): void {
+  if (!row || ![row.workspaceId, row.conversationId, row.agentId, row.runId].every(id => typeof id === "string" && id.trim())
+    || !["queued", "running", "cancelling", "terminal"].includes(row.lifecycle)
+    || !["model", "tool", "waiting_approval", "waiting_input", "unknown"].includes(row.phase)
+    || !Array.isArray(row.activeTools) || row.activeTools.some(tool => typeof tool?.token !== "string"
+      || typeof tool.startedAt !== "string" || typeof tool.lastUpdateAt !== "string")
+    || ![row.pendingApprovals, row.pendingInputs].every(list => Array.isArray(list) && list.every(id => typeof id === "string"))) {
+    throw dataError(file);
+  }
+}
+
 /** 派给 /api/brain/now 的单行数据。 */
 export type NowRow = {
   workspaceId: string;
@@ -370,6 +381,7 @@ export class RunObserver {
   persist(): void {
     if (!this.snapshotPath) return;
     this.checkGeneration();
+    for (const row of this.runs.values()) validateObservation(row, this.snapshotPath);
     this.prune();
     const payload = {
       schemaVersion: 1,
@@ -399,7 +411,7 @@ export class RunObserver {
       };
       if (raw?.schemaVersion !== 1 || !Array.isArray(raw.runs)) throw dataError(file);
       for (const observation of raw.runs) {
-        if (!observation?.runId) throw dataError(file);
+        validateObservation(observation, file);
         const key = `${observation.workspaceId}\u0000${observation.conversationId}\u0000${observation.runId}`;
         // 重启前仍在跑的，标为 terminal(unknown)，**不刷新 startedAt**。
         if (observation.lifecycle !== "terminal") {

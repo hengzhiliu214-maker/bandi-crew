@@ -1,3 +1,4 @@
+import { dataError, readState } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import { selectableModels } from "../shared/model-policy.ts";
 import fs from "node:fs";
@@ -45,23 +46,13 @@ export class AgentModelStateStore {
   }
 
   private readStates(workspaceId: string): Record<AgentId, AgentModelStateSnapshot> {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.statePath(workspaceId), "utf8")) as {
-        states?: Record<string, unknown>;
-      };
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      const states = parsed.states;
-      if (!states || typeof states !== "object" || Array.isArray(states)) return {};
-      const result: Record<AgentId, AgentModelStateSnapshot> = {};
-      for (const [agentId, snapshot] of Object.entries(states)) {
-        if (isAgentModelStateSnapshot(agentId, snapshot)) {
-          result[agentId] = snapshot;
-        }
-      }
-      return result;
-    } catch {
-      return {};
-    }
+    const file = this.statePath(workspaceId);
+    return readState(file, value => {
+      const states = (value as { states?: Record<string, AgentModelStateSnapshot> })?.states;
+      if (!states || typeof states !== "object" || Array.isArray(states)
+        || Object.entries(states).some(([key, row]) => !isAgentModelStateSnapshot(key, row))) throw dataError(file);
+      return states;
+    }) ?? {};
   }
 
   get(workspaceId: string, agentId: AgentId): AgentModelStateSnapshot | undefined {
@@ -72,8 +63,9 @@ export class AgentModelStateStore {
    *  storageKey 用于监工的会话维度隔离（默认即 snapshot.agentId）。 */
   update(workspaceId: string, snapshot: AgentModelStateSnapshot, storageKey: string = snapshot.agentId): void {
     const states = this.readStates(workspaceId);
-    states[storageKey] = snapshot;
     const filePath = this.statePath(workspaceId);
+    if (!isAgentModelStateSnapshot(storageKey, snapshot)) throw dataError(filePath);
+    states[storageKey] = snapshot;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmpFile = `${filePath}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify({ states }, null, 2) + os.EOL);

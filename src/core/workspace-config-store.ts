@@ -20,6 +20,13 @@ export function resolveWorkspaceConfig(raw?: WorkspaceConfig | null): WorkspaceR
   return resolved;
 }
 
+function validate(config: WorkspaceConfig, file: string): void {
+  if (!config || typeof config !== "object" || Array.isArray(config)
+    || (config.systemPrompt === undefined && config.rules === undefined)
+    || (config.systemPrompt !== undefined && typeof config.systemPrompt !== "string")
+    || (config.rules !== undefined && (!Array.isArray(config.rules) || !config.rules.every(rule => typeof rule === "string")))) throw dataError(file);
+}
+
 export class WorkspaceConfigStore {
   private readonly baseDir: string;
 
@@ -30,7 +37,7 @@ export class WorkspaceConfigStore {
   load(workspaceId: string): WorkspaceRuntimeConfig {
     const filePath = this.configPath(workspaceId);
     return readState(filePath, (value) => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) throw dataError(filePath);
+      validate(value as WorkspaceConfig, filePath);
       return resolveWorkspaceConfig(value as WorkspaceConfig);
     }) ?? structuredClone(DEFAULT_WORKSPACE_CONFIG);
   }
@@ -38,6 +45,7 @@ export class WorkspaceConfigStore {
   save(workspaceId: string, config: WorkspaceConfig): void {
     const filePath = this.configPath(workspaceId);
     this.load(workspaceId);
+    validate(config, filePath);
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = filePath + ".tmp";

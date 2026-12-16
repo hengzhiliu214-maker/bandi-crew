@@ -516,7 +516,7 @@ test("manifest nextId is auto-corrected when lower than max existing id in shard
   }
 });
 
-test("append updates manifest metadata without re-reading shard file", () => {
+test("append revalidates existing shards before updating manifest metadata", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-msg-test-"));
   const filePath = path.join(dir, "messages.json");
   const originalReadFileSync = fs.readFileSync;
@@ -538,7 +538,7 @@ test("append updates manifest metadata without re-reading shard file", () => {
     ndjsonReads.length = 0; // reset after initial load/migration
     store.append({ kind: "user", content: "second" });
 
-    assert.equal(ndjsonReads.length, 0, "append should not re-read .ndjson shard files");
+    assert.equal(ndjsonReads.length, 1, "preflight must scan the existing shard");
 
     // Read back manifest and verify metadata fields
     const manifestPath = path.join(dir, "messages", "manifest.json");
@@ -762,13 +762,14 @@ test("update does not wipe a shard when one of its lines is corrupt", () => {
     const corrupted = [lines[0], "{ corrupt json {{{", lines[2]].join(os.EOL) + os.EOL;
     fs.writeFileSync(shardPath, corrupted);
 
-    assert.doesNotThrow(() => store.update(first.id, { content: "good-1-updated" }));
+    assert.throws(() => store.update(first.id, { content: "good-1-updated" }), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(shardPath, "utf8"), corrupted);
 
     const reloaded = new MessageStore(filePath, { now: () => now });
     const reloadedIds = reloaded.list().map((message) => message.id);
-    assert.ok(reloadedIds.includes(first.id), "first message survives the rewrite");
-    assert.ok(reloadedIds.includes(third.id), "third message survives the rewrite");
-    assert.equal(reloaded.get(first.id)?.content, "good-1-updated");
+    assert.ok(reloadedIds.includes(first.id), "first message survives refusal");
+    assert.ok(reloadedIds.includes(third.id), "third message survives refusal");
+    assert.equal(reloaded.get(first.id)?.content, "good-1");
     assert.ok(fs.statSync(shardPath).size > 0, "shard file must not be wiped empty after update");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -778,8 +779,6 @@ test("update does not wipe a shard when one of its lines is corrupt", () => {
 test("rewrite refuses to wipe a non-empty shard when all reads fail", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-msg-test-"));
   const filePath = path.join(dir, "messages.json");
-  const originalWarn = console.warn;
-  const warnings: string[] = [];
   try {
     const now = new Date("2026-06-20T10:00:00.000Z");
     const store = new MessageStore(filePath, { now: () => now });
@@ -791,16 +790,10 @@ test("rewrite refuses to wipe a non-empty shard when all reads fail", () => {
     const corruptContent = "{ totally unparseable garbage that is non-empty }}}";
     fs.writeFileSync(shardPath, corruptContent);
 
-    console.warn = (message?: unknown) => { warnings.push(String(message)); };
-
-    // readShard() returns [] (all corrupt), so writeShard would write empty.
-    // The guard must refuse and preserve the non-empty file.
-    assert.doesNotThrow(() => store.update(first.id, { content: "updated" }));
-
-    assert.equal(fs.readFileSync(shardPath, "utf8"), corruptContent, "non-empty corrupt shard must be preserved, not wiped");
-    assert.ok(warnings.some((warning) => /shard/i.test(warning)), `expected a guard warning, got: ${warnings.join("; ")}`);
+    assert.throws(() => store.update(first.id, { content: "updated" }), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(shardPath, "utf8"), corruptContent);
+    assert.equal(store.get(first.id)?.content, "good-1");
   } finally {
-    console.warn = originalWarn;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

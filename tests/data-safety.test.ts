@@ -117,10 +117,12 @@ test("rewrite keeps raw invalid bytes and blocks allocation across a gap", (t) =
   const { file, shard, id, store } = fixture(t);
   const bad = Buffer.from([123, 255, 10, 123, 34]);
   fs.appendFileSync(shard, bad);
-  store.update(id, { content: "changed" });
+  const bytes = fs.readFileSync(shard);
+  assert.throws(() => store.update(id, { content: "changed" }), /ORBIT_DATA/);
+  assert.deepEqual(fs.readFileSync(shard), bytes);
   assert.ok(fs.readFileSync(shard).includes(bad));
   const opened = new MessageStore(file);
-  assert.equal(opened.get(id)?.content, "changed");
+  assert.equal(opened.get(id)?.content, message.content);
   assert.throws(() => opened.append(message), /ORBIT_DATA/);
 });
 
@@ -157,9 +159,11 @@ test("recovery preserves bad lines alongside interrupted runs", (t) => {
   const running = store.append({ kind: "agent", agentId: "a", content: "running", runStatus: "running" });
   fs.appendFileSync(shard, "{broken\r\n");
   const reopened = new MessageStore(file);
-  reopened.markAbandonedActiveRuns();
+  const before = fs.readFileSync(shard);
+  assert.throws(() => reopened.markAbandonedActiveRuns(), /ORBIT_DATA/);
+  assert.deepEqual(fs.readFileSync(shard), before);
   assert.ok(fs.readFileSync(shard).includes("{broken\r\n"));
-  assert.equal(new MessageStore(file).get(running.id)?.runStatus, "cancelled");
+  assert.equal(new MessageStore(file).get(running.id)?.runStatus, "running");
 });
 
 test("failed gate replacement leaves memory and disk at the pending decision", (t) => {

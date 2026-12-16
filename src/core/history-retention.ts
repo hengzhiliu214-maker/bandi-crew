@@ -2,7 +2,7 @@ import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readManifest } from "./message-manifest.ts";
+import { assertComplete, readManifest } from "./message-manifest.ts";
 import type { MessageManifest } from "./message-store.ts";
 import {
   ATTACHMENT_FILENAME_INDEX_FILE,
@@ -86,12 +86,16 @@ function cleanupMessageShards(
     if (activeKeys.has(conversationKey(workspaceId, conversationId))) continue;
     const messagesDir = path.join(dir, "messages");
     const shards = listFiles(messagesDir, ".ndjson").sort();
-    if (shards.length <= 2) continue;
+    if (shards.length <= 2 || !shards.slice(0, -2).some(name => {
+      const time = messageShardTime(name);
+      return time !== null && time < cutoff;
+    })) continue;
     let manifest: MessageManifest | undefined;
     try {
       manifest = readManifest(messagesDir);
+      if (manifest) assertComplete(messagesDir, manifest);
     } catch {
-      console.warn("[ORBIT_DATA] retention skipped: damaged manifest", messagesDir);
+      console.warn("[ORBIT_DATA] retention skipped: damaged message history", messagesDir);
       continue;
     }
     if (!manifest) continue;

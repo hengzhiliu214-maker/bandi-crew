@@ -19,6 +19,11 @@ export function resolveGlobalConfig(raw?: GlobalConfig | null): GlobalRuntimeCon
   return resolved;
 }
 
+function validate(config: GlobalConfig, file: string): void {
+  if (!config || typeof config !== "object" || Array.isArray(config)
+    || typeof config.enableRunLogs !== "boolean") throw dataError(file);
+}
+
 export class GlobalConfigStore {
   private readonly baseDir: string;
   private readonly configPath: string;
@@ -30,13 +35,14 @@ export class GlobalConfigStore {
 
   load(): GlobalRuntimeConfig {
     return readState(this.configPath, (value) => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) throw dataError(this.configPath);
+      validate(value as GlobalConfig, this.configPath);
       return resolveGlobalConfig(value as GlobalConfig);
     }) ?? structuredClone(DEFAULT_GLOBAL_CONFIG);
   }
 
   save(config: GlobalConfig): void {
     this.load();
+    validate(config, this.configPath);
     const dir = path.dirname(this.configPath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = this.configPath + ".tmp";

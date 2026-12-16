@@ -48,6 +48,14 @@ export type DispatchReceipt = {
   runCreated: boolean;
 };
 
+function validateReceipt(row: DispatchReceipt | undefined, file: string): asserts row is DispatchReceipt {
+  if (row?.schemaVersion !== 1 || ![row.operationId, row.workspaceId, row.agentId, row.requestDigest, row.createdAt]
+    .every(value => typeof value === "string" && value.trim())
+    || (row.conversationId !== null && typeof row.conversationId !== "string")
+    || !["accepted", "blocked", "dispatched", "failed"].includes(row.status)
+    || typeof row.runCreated !== "boolean") throw dataError(file);
+}
+
 export type DispatchOutcome =
   | { kind: "ok"; receipt: DispatchReceipt }
   | { kind: "conflict"; reason: string; existingOperationId: string }
@@ -125,6 +133,7 @@ export class DispatchRegistry {
   }
 
   put(receipt: DispatchReceipt, idempotencyKey: string): void {
+    if (this.filePath) validateReceipt(receipt, this.filePath);
     this.entries.set(this.key(receipt.workspaceId, idempotencyKey), receipt);
     this.persist();
   }
@@ -138,6 +147,10 @@ export class DispatchRegistry {
       schemaVersion: 2,
       entries: [...this.entries.entries()].map(([key, receipt]) => ({ key, receipt })),
     };
+    for (const { key, receipt } of payload.entries) {
+      validateReceipt(receipt, this.filePath);
+      if (!key.startsWith(receipt.workspaceId + "\u0000")) throw dataError(this.filePath);
+    }
     mkdirSync(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.tmp`;
     writeFileSync(temp, JSON.stringify(payload, null, 2), "utf8");
@@ -164,8 +177,8 @@ export class DispatchRegistry {
       };
       if (raw.schemaVersion === 2 && Array.isArray(raw.entries) && raw.receipts === undefined) {
         for (const entry of raw.entries) {
+          validateReceipt(entry.receipt, file);
           if (typeof entry.key !== "string" || !entry.key || this.entries.has(entry.key)
-            || !entry.receipt?.operationId || typeof entry.receipt.workspaceId !== "string"
             || !entry.key.startsWith(entry.receipt.workspaceId + "\u0000")) throw dataError(file);
           this.entries.set(entry.key, entry.receipt);
         }
@@ -173,8 +186,9 @@ export class DispatchRegistry {
         && Array.isArray(raw.receipts) && raw.entries === undefined) {
         // v1 has no original idempotency keys.
         for (const receipt of raw.receipts) {
+          validateReceipt(receipt, file);
           const key = `${receipt.workspaceId}\u0000ops:${receipt.operationId}`;
-          if (!receipt?.operationId || this.entries.has(key)) throw dataError(file);
+          if (this.entries.has(key)) throw dataError(file);
           this.entries.set(key, receipt);
         }
       } else {

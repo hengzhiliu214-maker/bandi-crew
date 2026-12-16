@@ -1,4 +1,4 @@
-import { readState, dataError } from "./data-safety.ts";
+import { readState, dataError, isTimestamp } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -11,6 +11,13 @@ import { isInteractionMode } from "../shared/types.ts";
 type ConversationData = {
   conversations: Conversation[];
 };
+
+function validateRows(rows: Conversation[], workspaceId: string, file: string): void {
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.id !== "string" || !row.id.trim()
+    || row.workspaceId !== workspaceId || typeof row.name !== "string"
+    || !isTimestamp(row.createdAt) || !isTimestamp(row.lastOpenedAt))
+    || new Set(rows.map(row => row.id)).size !== rows.length) throw dataError(file);
+}
 
 export class ConversationStore {
   private readonly baseDir: string;
@@ -136,16 +143,14 @@ export class ConversationStore {
     const file = this.filePath(workspaceId);
     return readState(file, (value) => {
       const rows = (value as ConversationData)?.conversations;
-      if (!Array.isArray(rows) || rows.some((row) => !row?.id || typeof row.id !== "string"
-        || row.workspaceId !== workspaceId || typeof row.name !== "string" || typeof row.lastOpenedAt !== "string") || new Set(rows.map((row) => row.id)).size !== rows.length) {
-        throw dataError(file);
-      }
+      validateRows(rows, workspaceId, file);
       return { conversations: rows.map(withNormalizedFields) };
     }) ?? { conversations: [] };
   }
 
   private saveData(workspaceId: string, data: ConversationData): void {
     const filePath = this.filePath(workspaceId);
+    validateRows(data.conversations, workspaceId, filePath);
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = filePath + ".tmp";

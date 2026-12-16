@@ -161,6 +161,16 @@ export type CreateCardInput = {
 export const DEFAULT_ROUND_LIMIT = 3;
 export const DEFAULT_ADJACENCY_PROBE_LIMIT = 6;
 
+function validateCard(card: GateCard, file: string): void {
+  const stage = card?.acceptance?.stage;
+  if (typeof stage !== "string" || !stage.trim() || stage !== card.cardId
+    || card.schemaVersion !== 1 || !["open", "decision_required", "decided", "closed"].includes(card.status)
+    || !Array.isArray(card.acceptance.items) || !Array.isArray(card.rounds) || !Array.isArray(card.findings)
+    || !Array.isArray(card.decisions) || !Array.isArray(card.budget?.adjacencyUsed)
+    || !Number.isSafeInteger(card.budget.roundLimit) || !Number.isSafeInteger(card.budget.adjacencyLimit)
+    || typeof card.createdAt !== "string") throw dataError(file);
+}
+
 /**
  * 卡仓库：单文件 JSON，按 stage 索引。
  *
@@ -189,6 +199,7 @@ export class GateCardStore {
   }
 
   put(card: GateCard): void {
+    if (this.filePath) validateCard(card, this.filePath);
     const next = new Map(this.cards);
     next.set(card.acceptance.stage, structuredClone(card));
     this.persist(next);
@@ -255,13 +266,9 @@ export class GateCardStore {
       const raw = value as { schemaVersion: number; cards: GateCard[] };
       if (raw?.schemaVersion !== 1 || !Array.isArray(raw.cards)) throw dataError(file);
       for (const card of raw.cards) {
-        const stage = card?.acceptance?.stage;
-        if (typeof stage !== "string" || !stage.trim() || stage !== card.cardId || this.cards.has(stage)
-          || card.schemaVersion !== 1 || !["open", "decision_required", "decided", "closed"].includes(card.status)
-          || !Array.isArray(card.acceptance.items) || !Array.isArray(card.rounds) || !Array.isArray(card.findings)
-          || !Array.isArray(card.decisions) || !Array.isArray(card.budget?.adjacencyUsed)
-          || !Number.isSafeInteger(card.budget.roundLimit) || !Number.isSafeInteger(card.budget.adjacencyLimit)
-          || typeof card.createdAt !== "string") throw dataError(file);
+        validateCard(card, file);
+        const stage = card.acceptance.stage;
+        if (this.cards.has(stage)) throw dataError(file);
         this.cards.set(stage, card);
       }
     });

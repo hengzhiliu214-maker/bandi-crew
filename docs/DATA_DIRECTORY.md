@@ -112,8 +112,15 @@ can initialize a store; malformed critical files instead raise `ORBIT_DATA`.
 Keep the original and compare against a verified offline copy. An invalid
 message index, missing/unlisted shard, duplicate ID or ambiguous legacy copy
 blocks writable recovery. A missing index can be rebuilt from intact shards
-alone. Partially damaged shards expose readable rows, preserve bad line bytes
-on edits, and block new IDs pending repair. Retention skips incomplete manifests.
+alone. Readable rows remain available in partially damaged histories. Before an
+append, edit, restart rewrite or retention deletion, Orbit checks the entire
+conversation. A bad row or count mismatch blocks the mutation, including writes
+to a new day. Repair from a verified independent copy before reopening.
+
+An existing settings file must contain a recognized, correctly typed field.
+Use explicit defaults to reset settings, not an empty JSON object. Both snapshot
+operations check critical state records and indexed histories before publishing;
+they do not repair missing indexes or normalize the source.
 
 ## Verified offline copy (source checkout)
 
@@ -199,8 +206,8 @@ reclaimed at startup. When a message shard is removed, the attachments that
 only it referenced are removed with it; attachments still referenced by a
 retained shard are kept. Set `ORBIT_HISTORY_RETAIN_DAYS` and
 `ORBIT_TRANSCRIPT_RETAIN_DAYS` to change the windows. The check runs only for a
-conversation that actually lost a shard in that pass, so startup never has to
-read every shard: attachments already orphaned from an earlier version are
+conversation that actually lost a shard in that pass. Attachments already
+orphaned from an earlier version are
 reclaimed the next time that conversation loses a shard, not in a one-off
 sweep. Deleting the conversation removes them immediately.
 

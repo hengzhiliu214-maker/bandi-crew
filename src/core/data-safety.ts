@@ -7,6 +7,10 @@ export function dataError(file: string): Error {
   return new Error(`[ORBIT_DATA] 文件不可读、损坏或状态不一致，已停止写入，请核对：${file}`);
 }
 
+export function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
 /** Only a genuinely absent file can initialize a new store. Never echo JSON contents. */
 export function readState<T>(file: string, decode: (value: unknown) => T): T | undefined {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) return undefined;
@@ -16,6 +20,16 @@ export function readState<T>(file: string, decode: (value: unknown) => T): T | u
   } catch {
     throw dataError(file);
   }
+}
+
+export function readLastActive(file: string) {
+  return readState(file, value => {
+    const last = value as { workspaceId: string; conversationId: string };
+    // An empty conversationId is a valid workspace without a selected conversation.
+    if (typeof last?.workspaceId !== "string" || !last.workspaceId.trim()
+      || typeof last.conversationId !== "string") throw dataError(file);
+    return last;
+  });
 }
 
 /** No timeout takeover: an old PID or timestamp is not proof that a writer has stopped. */

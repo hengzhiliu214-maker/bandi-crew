@@ -144,6 +144,7 @@ export class AgentConfigStore {
   save(workspaceId: string, configs: AgentConfig[]): void {
     this.load(workspaceId); // reset and direct save must also reject damaged state
     const filePath = this.configPath(workspaceId);
+    if (!Array.isArray(configs) || validateAgentConfigs(configs).length) throw dataError(filePath);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmpFile = `${filePath}.tmp`;
     fs.writeFileSync(tmpFile, JSON.stringify({ configs }, null, 2) + os.EOL);

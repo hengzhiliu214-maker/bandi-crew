@@ -84,21 +84,21 @@ test("snapshots with a reasoning section round-trip through the store", () => {
   }
 });
 
-test("snapshots with a malformed reasoning section are dropped", () => {
+test("snapshots with a malformed reasoning section are rejected", () => {
   const dir = tempDir();
   try {
     const store = new AgentModelStateStore(dir);
     const malformed = snapshot({
       reasoning: { configId: 42 } as unknown as AgentModelStateSnapshot["reasoning"],
     });
-    store.update("ws1", malformed);
+    assert.throws(() => store.update("ws1", malformed), /ORBIT_DATA/);
     assert.equal(store.get("ws1", "developer"), undefined);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("missing or malformed files degrade to an empty state", () => {
+test("only missing files return an empty state", () => {
   const dir = tempDir();
   try {
     const store = new AgentModelStateStore(dir);
@@ -106,21 +106,24 @@ test("missing or malformed files degrade to an empty state", () => {
 
     const filePath = path.join(dir, "workspaces", "ws1", "agent-model-state.json");
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, "{}");
+    assert.throws(() => store.update("ws1", snapshot()), /ORBIT_DATA/);
+    assert.equal(fs.readFileSync(filePath, "utf8"), "{}");
     fs.writeFileSync(filePath, "not json");
-    assert.deepEqual(store.load("ws1"), {});
+    assert.throws(() => store.load("ws1"), /ORBIT_DATA/);
 
     fs.writeFileSync(filePath, JSON.stringify({ states: { developer: "corrupt" } }));
-    assert.equal(store.get("ws1", "developer"), undefined, "非对象条目被剔除");
+    assert.throws(() => store.get("ws1", "developer"), /ORBIT_DATA/);
 
     fs.writeFileSync(filePath, JSON.stringify({ states: { developer: {} } }));
-    assert.equal(store.get("ws1", "developer"), undefined, "缺字段对象被剔除");
+    assert.throws(() => store.get("ws1", "developer"), /ORBIT_DATA/);
 
     fs.writeFileSync(filePath, JSON.stringify({
       states: {
         developer: { ...snapshot(), agentId: "other-agent" },
       },
     }));
-    assert.equal(store.get("ws1", "developer"), undefined, "键和值中的员工 ID 不一致时被剔除");
+    assert.throws(() => store.get("ws1", "developer"), /ORBIT_DATA/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

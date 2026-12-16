@@ -6,21 +6,30 @@ import path from "node:path";
 
 import { cleanupHistory } from "../src/core/history-retention.ts";
 
+function messageLine(day: string) {
+  return JSON.stringify({ id: day, createdAt: day + "T00:00:00.000Z", kind: "user", content: "ok" }) + "\n";
+}
+
+const messageBytes = Buffer.byteLength(messageLine("2026-01-01"));
+function writeMessage(dir: string, day: string) {
+  fs.writeFileSync(path.join(dir, day + ".ndjson"), messageLine(day));
+}
+
 test("cleanupHistory removes expired message shards but keeps active conversation shards", () => {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-retention-test-"));
   try {
     const inactiveMessagesDir = path.join(baseDir, "conversations", "ws1", "conv-old", "messages");
     fs.mkdirSync(inactiveMessagesDir, { recursive: true });
-    fs.writeFileSync(path.join(inactiveMessagesDir, "2026-01-01.ndjson"), "{}\n");
-    fs.writeFileSync(path.join(inactiveMessagesDir, "2026-02-01.ndjson"), "{}\n");
-    fs.writeFileSync(path.join(inactiveMessagesDir, "2026-05-30.ndjson"), "{}\n");
+    writeMessage(inactiveMessagesDir, "2026-01-01");
+    writeMessage(inactiveMessagesDir, "2026-02-01");
+    writeMessage(inactiveMessagesDir, "2026-05-30");
     fs.writeFileSync(path.join(inactiveMessagesDir, "manifest.json"), JSON.stringify({
       version: 1,
       nextId: 1,
       shards: [
-        { name: "2026-01-01.ndjson", firstCreatedAt: "2026-01-01T00:00:00.000Z", lastCreatedAt: "2026-01-01T00:00:00.000Z", count: 1, bytes: 3 },
-        { name: "2026-02-01.ndjson", firstCreatedAt: "2026-02-01T00:00:00.000Z", lastCreatedAt: "2026-02-01T00:00:00.000Z", count: 1, bytes: 3 },
-        { name: "2026-05-30.ndjson", firstCreatedAt: "2026-05-30T00:00:00.000Z", lastCreatedAt: "2026-05-30T00:00:00.000Z", count: 1, bytes: 3 },
+        { name: "2026-01-01.ndjson", firstCreatedAt: "2026-01-01T00:00:00.000Z", lastCreatedAt: "2026-01-01T00:00:00.000Z", count: 1, bytes: messageBytes },
+        { name: "2026-02-01.ndjson", firstCreatedAt: "2026-02-01T00:00:00.000Z", lastCreatedAt: "2026-02-01T00:00:00.000Z", count: 1, bytes: messageBytes },
+        { name: "2026-05-30.ndjson", firstCreatedAt: "2026-05-30T00:00:00.000Z", lastCreatedAt: "2026-05-30T00:00:00.000Z", count: 1, bytes: messageBytes },
       ],
     }));
 
@@ -55,7 +64,7 @@ test("cleanupHistory falls back to the default window for a non-finite retention
     const messagesDir = path.join(baseDir, "conversations", "ws1", "conv-old", "messages");
     fs.mkdirSync(messagesDir, { recursive: true });
     const days = ["2026-01-01", "2026-04-01", "2026-05-30", "2026-06-02"];
-    for (const day of days) fs.writeFileSync(path.join(messagesDir, `${day}.ndjson`), "{}\n");
+    for (const day of days) writeMessage(messagesDir, day);
     fs.writeFileSync(path.join(messagesDir, "manifest.json"), JSON.stringify({
       version: 1,
       nextId: 1,
@@ -64,7 +73,7 @@ test("cleanupHistory falls back to the default window for a non-finite retention
         firstCreatedAt: `${day}T00:00:00.000Z`,
         lastCreatedAt: `${day}T00:00:00.000Z`,
         count: 1,
-        bytes: 3,
+        bytes: messageBytes,
       })),
     }));
 
@@ -92,16 +101,16 @@ test("cleanupHistory prunes deleted shard entries from manifest", () => {
   try {
     const messagesDir = path.join(baseDir, "conversations", "ws1", "conv-old", "messages");
     fs.mkdirSync(messagesDir, { recursive: true });
-    fs.writeFileSync(path.join(messagesDir, "2026-01-01.ndjson"), "{}\n");
-    fs.writeFileSync(path.join(messagesDir, "2026-02-01.ndjson"), "{}\n");
-    fs.writeFileSync(path.join(messagesDir, "2026-05-30.ndjson"), "{}\n");
+    writeMessage(messagesDir, "2026-01-01");
+    writeMessage(messagesDir, "2026-02-01");
+    writeMessage(messagesDir, "2026-05-30");
     fs.writeFileSync(path.join(messagesDir, "manifest.json"), JSON.stringify({
       version: 1,
       nextId: 5,
       shards: [
-        { name: "2026-01-01.ndjson", firstCreatedAt: "2026-01-01T00:00:00.000Z", lastCreatedAt: "2026-01-01T00:00:00.000Z", count: 1, bytes: 3 },
-        { name: "2026-02-01.ndjson", firstCreatedAt: "2026-02-01T00:00:00.000Z", lastCreatedAt: "2026-02-01T00:00:00.000Z", count: 1, bytes: 3 },
-        { name: "2026-05-30.ndjson", firstCreatedAt: "2026-05-30T00:00:00.000Z", lastCreatedAt: "2026-05-30T00:00:00.000Z", count: 1, bytes: 3 },
+        { name: "2026-01-01.ndjson", firstCreatedAt: "2026-01-01T00:00:00.000Z", lastCreatedAt: "2026-01-01T00:00:00.000Z", count: 1, bytes: messageBytes },
+        { name: "2026-02-01.ndjson", firstCreatedAt: "2026-02-01T00:00:00.000Z", lastCreatedAt: "2026-02-01T00:00:00.000Z", count: 1, bytes: messageBytes },
+        { name: "2026-05-30.ndjson", firstCreatedAt: "2026-05-30T00:00:00.000Z", lastCreatedAt: "2026-05-30T00:00:00.000Z", count: 1, bytes: messageBytes },
       ],
     }));
 

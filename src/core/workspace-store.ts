@@ -1,4 +1,4 @@
-import { readState, dataError } from "./data-safety.ts";
+import { readState, dataError, isTimestamp } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
 import crypto from "node:crypto";
@@ -17,6 +17,12 @@ type WorkspaceMetadata = WorkspaceInfo & {
   createdAt: string;
   lastOpenedAt: string;
 };
+
+function validateMetadata(row: WorkspaceMetadata, id: string, file: string): void {
+  if (row?.id !== id || typeof row.path !== "string" || !row.path.trim()
+    || typeof row.name !== "string" || !row.name.trim()
+    || !isTimestamp(row.createdAt) || !isTimestamp(row.lastOpenedAt)) throw dataError(file);
+}
 
 export class WorkspaceStore {
   private readonly baseDir: string;
@@ -71,8 +77,7 @@ export class WorkspaceStore {
     const file = this.metadataPath(id);
     return readState(file, (value) => {
       const row = value as WorkspaceMetadata;
-      if (row?.id !== id || typeof row.path !== "string" || typeof row.name !== "string"
-        || typeof row.createdAt !== "string") throw dataError(file);
+      validateMetadata(row, id, file);
       return row;
     }) ?? null;
   }
@@ -153,6 +158,7 @@ export class WorkspaceStore {
 
   private writeMetadata(id: string, metadata: WorkspaceMetadata): void {
     const filePath = this.metadataPath(id);
+    validateMetadata(metadata, id, filePath);
     const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const tmpFile = filePath + ".tmp";

@@ -67,7 +67,7 @@ import { resolveSlashSendTarget } from "../core/native-commands.ts";
 import { ConversationContext } from "./conversation-context.ts";
 import { DefaultAgentOperationRegistry } from "./default-agent-operations.ts";
 import { probeAgentCommands } from "./command-probe.ts";
-import { ownDataRoot, readState, dataError } from "../core/data-safety.ts";
+import { ownDataRoot, readLastActive } from "../core/data-safety.ts";
 import { readJson, RequestBodyTooLargeError } from "./read-json.ts";
 import {
   resolveTargetIds as resolveTargetDetails,
@@ -504,14 +504,11 @@ type LastActive = { workspaceId: string; conversationId: string };
 const lastActivePath = path.join(resolveOrbitDataRoot(), "last-active.json");
 
 function loadLastActive(): LastActive | null {
-  return readState(lastActivePath, (value) => {
-    const last = value as LastActive;
-    if (typeof last?.workspaceId !== "string" || typeof last.conversationId !== "string") throw dataError(lastActivePath);
-    return last;
-  }) ?? null;
+  return readLastActive(lastActivePath) ?? null;
 }
 
 function saveLastActive(workspaceId: string, conversationId: string): void {
+  loadLastActive();
   const dir = path.dirname(lastActivePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmp = lastActivePath + ".tmp";
@@ -520,6 +517,7 @@ function saveLastActive(workspaceId: string, conversationId: string): void {
 }
 
 function clearLastActive(): void {
+  loadLastActive();
   try {
     fs.rmSync(lastActivePath, { force: true });
   } catch {

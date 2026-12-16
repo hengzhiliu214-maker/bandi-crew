@@ -142,11 +142,12 @@ test("rejects non-object JSON on load and save", () => {
   }
 });
 
-test("save with empty config stores minimal JSON", () => {
+test("save refuses an empty object but accepts an explicit reset", () => {
   const dir = tempDir();
   try {
     const store = new WorkspaceConfigStore(dir);
-    store.save("ws1", {});
+    assert.throws(() => store.save("ws1", {}), /ORBIT_DATA/);
+    store.save("ws1", { systemPrompt: "", rules: [] });
     const filePath = path.join(dir, "workspaces", "ws1", "config.json");
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     assert.equal(typeof raw, "object");
