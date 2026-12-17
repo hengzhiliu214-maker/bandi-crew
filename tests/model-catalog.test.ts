@@ -49,6 +49,8 @@ test("reject duplicate JSON keys, unreviewed writes and invalid or conflicting p
   assert.doesNotThrow(() => project(observed));
   assert.throws(() => project(observed, true), Conflict);
   for (const edit of [
+    (c: any) => delete c.workbuddyCnAuth,
+    (c: any) => c.workbuddyCnAuth = "api-key",
     (c: any) => c.conflicts.push("pending"),
     (c: any) => c.models.push(c.models[0]),
     (c: any) => c.models[0].token = "test",
@@ -75,6 +77,26 @@ test("managed segment is idempotent including CRLF; desktop Codex is reported, n
     assert.deepEqual(parse(next)[0].config.providers["workbuddy-cn"].models, catalog.rows);
     assert.ok(!next.includes("glm-5.3-flash"));
     assert.equal(patch(next,"desktop",catalog).next, next);
+  }
+});
+
+test("token projection removes only the legacy WorkBuddy CN reference and stays synchronized", () => {
+  const line = "        apiKeyEnv: WORKBUDDY_API_KEY\n";
+  for (const profile of ["acp", "desktop"]) {
+    for (const nl of ["\n", "\r\n"]) {
+      const input = old.replace("      openai-codex:\n", "      openai-codex:\n" + line);
+      const clean = patch(input.replaceAll("\n", nl), profile, catalog).next;
+      for (const key of ["        models:", "        timeoutMs:"]) {
+        const drift = clean.replace(key, line.replace("\n", nl) + key);
+        const result = patch(drift, profile, catalog);
+        assert.equal(result.next, clean);
+        assert.deepEqual(result.changes, ["- workbuddy-cn.apiKeyEnv (token auth)"]);
+        assert.deepEqual(patch(result.next, profile, catalog).changes, []);
+        for (const custom of ["CUSTOM_KEY", "WORKBUDDY_API_KEY # custom", "&alias WORKBUDDY_API_KEY"]) {
+          assert.throws(() => patch(drift.replace("WORKBUDDY_API_KEY", custom), profile, catalog), Conflict);
+        }
+      }
+    }
   }
 });
 
@@ -144,4 +166,12 @@ test("CLI rejects stale plans, preserves unrelated edits, backs up and converges
   assert.ok(fs.readFileSync(profiles[0],"utf8").endsWith("# outside\n"));
   assert.equal(run("--check").status,0);
   assert.equal(run("--diff").status,0);
+  const clean = fs.readFileSync(profiles[1], "utf8");
+  const drift = clean.replace("        models:", "        apiKeyEnv: WORKBUDDY_API_KEY\n        models:");
+  fs.writeFileSync(profiles[1], drift);
+  assert.equal(run("--check").status, 1);
+  assert.equal(fs.readFileSync(profiles[1], "utf8"), drift);
+  assert.equal(run("--apply", "--plan", diff()).status, 0);
+  assert.equal(fs.readFileSync(profiles[1], "utf8"), clean);
+  assert.equal(run("--check").status, 0);
 });

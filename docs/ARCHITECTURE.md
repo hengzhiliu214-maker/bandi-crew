@@ -133,7 +133,12 @@ input/policy/plan, 3 filesystem error, 4 incomplete recovery.
   history are migrated.
 - The initial reviewed plan adds boundaries inside the existing block-style
   `llm-workbuddy.config.providers.workbuddy-cn.models` sequence. Subsequent
-  updates replace only that block. Desktop `openai-codex` is audit-only:
+  model updates replace only that block. Its v1 hash covers the canonical
+  catalog excluding the sibling provider setting `workbuddyCnAuth`; the TS
+  header and apply plan still bind the entire source. With `token` auth, the
+  same plan removes only the exact legacy `apiKeyEnv: WORKBUDDY_API_KEY`
+  line in that provider. Custom references stop generation. This lets model
+  discovery without a session ID use the active login. Desktop `openai-codex` is audit-only:
   retired matches are reported individually, never written or counted as a
   shared Codex balance. These diagnostics do not block WorkBuddy synchronization.
 - Apply on the local POSIX host with the profiles idle. Originals and a hash

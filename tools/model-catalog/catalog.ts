@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual as equal } from "node:util";
-import { type YAMLMap, isAlias, isMap, isSeq, parseDocument, stringify, visit } from "yaml";
+import { type YAMLMap, isAlias, isMap, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
 import { modelKey } from "../../src/shared/model-key.ts";
 import { quotaSources } from "../../src/shared/quotas.ts";
 import type source from "../../config/model-catalog.json";
@@ -48,7 +48,7 @@ function validateAndProject(raw: string, applying: boolean) {
   let c: typeof source;
   try { c = JSON.parse(raw); } catch { throw new Conflict("invalid JSON"); }
   requirePolicy(!parseDocument(raw, { prettyErrors: false }).errors.length, "duplicate JSON key");
-  fields(c, "schemaVersion stage conflicts models retiredPolicy antigravity exceptions dshDefault quotaPools quotaCopy", "catalog");
+  fields(c, "schemaVersion stage conflicts workbuddyCnAuth models retiredPolicy antigravity exceptions dshDefault quotaPools quotaCopy", "catalog");
   requirePolicy(c.schemaVersion === "model-catalog/v1" &&
     (c.stage === "reviewed" || (!applying && c.stage === "observed")) &&
     equal(c.conflicts, []), "unsupported schema, unreviewed apply or unresolved conflicts");
@@ -116,9 +116,13 @@ function validateAndProject(raw: string, applying: boolean) {
   });
   requirePolicy(rows.some(m => equal(dshDefault, ["workbuddy-cn", m.id])), "default outside active acp subset");
   const policy = { retiredPolicy, antigravity, exceptions, dshDefault, quotaPools, quotaCopy };
-  const header = banner + " v1 sha256:" + hash(raw);
-  const ts = "// " + header + "\nexport const policy = " + JSON.stringify(policy, null, 2) + " as const;\n";
-  return { ts, header, rows, retired, seen };
+  const { workbuddyCnAuth, ...modelSource } = c;
+  requirePolicy(workbuddyCnAuth === "token", "workbuddy-cn requires token auth");
+  // Provider auth lives outside the v1 YAML model block. Keep its digest stable.
+  const tag = banner + " v1 sha256:";
+  const header = tag + hash(JSON.stringify(modelSource, null, 2) + "\n");
+  const ts = "// " + tag + hash(raw) + "\nexport const policy = " + JSON.stringify(policy, null, 2) + " as const;\n";
+  return { ts, header, rows, retired, seen, workbuddyCnAuth };
 }
 
 export function patch(text: string, profile: string, catalog: ReturnType<typeof project>) {
@@ -191,9 +195,21 @@ export function patch(text: string, profile: string, catalog: ReturnType<typeof 
   const block = [begin, indent + "# " + catalog.header, ...body, finish, ""].join(nl);
   const before = text.slice(0, start - comments.length - indent.length);
   const tail = after.slice(marked ? finish.length + nl.length : 0);
-  const next = before + block + tail;
+  let next = before + block + tail;
   const check = parseDocument(next, { prettyErrors: false });
   requirePolicy(!check.errors.length && equal((check.getIn([doc.contents.items.indexOf(plugins[0]), ...path]) as typeof seq).toJSON(), catalog.rows), stop);
   if (next !== text) changes.push("=> " + catalog.rows.map(x => x.id).join(", ") + " + generated header");
+  const authPath = [doc.contents.items.indexOf(plugins[0]), "config", "providers", "workbuddy-cn", "apiKeyEnv"];
+  if (catalog.workbuddyCnAuth === "token" && check.hasIn(authPath)) {
+    const ref = check.getIn(authPath, true);
+    const conflict = profile + ": unexpected workbuddy-cn apiKeyEnv; review before switching to token";
+    requirePolicy(isScalar(ref) && ref.range && ref.value === "WORKBUDDY_API_KEY", conflict);
+    const start = next.lastIndexOf("\n", ref.range[0]) + 1;
+    const end = next.indexOf("\n", ref.range[1]);
+    const line = next.slice(start, end < 0 ? next.length : end + 1);
+    requirePolicy(/^        apiKeyEnv: WORKBUDDY_API_KEY(?:\r?\n)?$/.test(line), conflict);
+    next = next.slice(0, start) + next.slice(start + line.length);
+    changes.push("- workbuddy-cn.apiKeyEnv (token auth)");
+  }
   return { next, changes, warnings };
 }

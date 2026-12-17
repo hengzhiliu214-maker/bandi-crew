@@ -2,6 +2,7 @@
   "schemaVersion": "model-catalog/v1",
   "stage": "reviewed",
   "conflicts": [],
+  "workbuddyCnAuth": "token",
   "models": [
     {
       "channel": "workbuddy-cn",
