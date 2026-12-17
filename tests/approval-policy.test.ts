@@ -151,8 +151,9 @@ test("one invalid segment, extra shell syntax or more than four commands require
   assert.equal(decide("execute", { command: "pwd && ls" }, "Unknown"), undefined);
 });
 
-function live(t: TestContext, kind: "codebuddy" | "codex" = "codebuddy") {
-  const { base, cwd } = fixture(t);
+function live(t: TestContext, kind: "codebuddy" | "codex" = "codebuddy", cwdOverride?: string) {
+  const { base, cwd: defaultCwd } = fixture(t);
+  const cwd = cwdOverride ?? defaultCwd;
   const file = join(base, "events.ndjson");
   const log = new BrainEventLog(file);
   const eventBus = new EventBus();
@@ -379,7 +380,7 @@ test("compound reads pin cwd, redact arguments and reject ambiguous command lang
 });
 
 function projectFixture(t: TestContext) {
-  const { base: home, decide } = fixture(t, realpathSync(tmpdir()));
+  const { base: home, cwd: project, decide: outsideDecide } = fixture(t, realpathSync(tmpdir()));
   const prior = process.env.HOME;
   process.env.HOME = home;
   t.after(() => {
@@ -397,8 +398,13 @@ function projectFixture(t: TestContext) {
   }
   writeFileSync(join(tree, ".git"), "gitdir: " + admin + "\n");
   writeFileSync(join(admin, "gitdir"), join(tree, ".git") + "\n");
+  const scope = workspaceScope(repo);
+  function decide(kind: string, rawInput: unknown, toolName?: string, locations?: string[]) {
+    return approvalSummary({ id: "a", title: "Read", kind, locations }, { rawInput, toolName }, scope);
+  }
   const check = (command: string) => decide("execute", { command }, "Bash");
-  return { home, repo, tree, admin, decide, check };
+  const localCheck = (command: string) => outsideDecide("execute", { command }, "Bash");
+  return { home, repo, tree, admin, project, decide, check, outsideDecide, localCheck };
 }
 
 const posix = { skip: process.platform === "win32" };
@@ -409,12 +415,23 @@ test("shell reads accept exact projects, registered worktrees and the workspace 
   for (const command of [
     "cd " + repo + "/src && cat example.ts", "cd ~/orbit-bandi-install-20261217 && head src/example.ts",
     "cd ~/bandi-crew-20261217/src && sed -n '1p' example.ts", "cd ~/orbit-review-20261217 && ls src",
-    "grep sample ~/orbit-repo/src/example.ts", "cat " + repo + "/src/example.ts", "cd ~/project && cat readme.md",
+    "grep sample ~/orbit-repo/src/example.ts", "cat " + repo + "/src/example.ts",
   ]) {
     const summary = check(command);
     assert.ok(summary, command);
     assert.doesNotMatch(summary, /orbit|bandi|project|example|sample|readme/);
   }
+});
+
+test("unrelated workspaces do not gain cross-project read access", posix, t => {
+  const { localCheck } = projectFixture(t);
+  assert.ok(localCheck("cat readme.md"));
+  assert.ok(localCheck("cd ~/project && cat readme.md"));
+  for (const command of [
+    "cd ~/orbit-repo && grep -n 'sample' src/example.ts", "cat ~/orbit-repo/src/example.ts",
+    "cd ~/bandi-crew-20261217 && head src/example.ts", "cd ~/orbit-review-20261217 && ls src",
+    "grep sample ~/orbit-repo/src/example.ts",
+  ]) assert.equal(localCheck(command), undefined, command);
 });
 
 test("home siblings, lookalikes, stale registrations and ambiguous cd stay manual", posix, t => {
@@ -446,7 +463,8 @@ test("credential names and every linked path component veto project reads", posi
     assert.equal(check("cd ~/orbit-repo/" + dir + " && pwd"), undefined, dir);
     assert.equal(check(prefix + "grep x ./" + dir + "/data"), undefined, dir);
   }
-  for (const file of [".env", ".envlocal", ".netrc", "credentials.json", "secretText", "client.pem", "rsa.KEY", "id_rsa.old"]) {
+  for (const file of [".env", ".envlocal", ".netrc", "credentials.json", "secretText", "client.pem", "rsa.KEY", "id_rsa.old",
+    "cert.pfx", "store.kdbx", "key.ppk", "profile.ovpn", "terraform.tfstate", "prod.tfvars", "privkey", "privkey.pem", "dotenv", "envlocal"]) {
     writeFileSync(join(repo, "src", file), "fixture");
     assert.equal(check(prefix + "cat ./src/" + file), undefined, file);
     assert.equal(check("grep x ~/orbit-repo/src/" + file), undefined, file);
@@ -466,8 +484,8 @@ test("credential names and every linked path component veto project reads", posi
 });
 
 test("project authority never reaches structured tools, direct checks or mixed shell chains", posix, t => {
-  const { check, decide, repo } = projectFixture(t);
-  const path = join(repo, "src/example.ts");
+  const { check, decide, tree } = projectFixture(t);
+  const path = join(tree, "src/example.ts");
   for (const tail of ["rm src/example.ts", "echo x > out", "cat src/example.ts | tee out", "git push", "npm install",
     "npm run build", "curl example.org", "unknown", "tsc --noEmit", "node --test src/example.test.ts", "cd ./src && pwd",
     "cat readme.md", "cat ~/bandi-crew-20261217/src/example.ts", "pwd && ls && pwd && ls"]) {
@@ -488,9 +506,85 @@ test("credential ancestors cannot be hidden by a symlink in the selected cwd", p
   assert.equal(workspaceScope(join(home, ".aws/alias/src")).accepts("example.ts", "read"), false);
 });
 
+test("worktree registration rejects linked or oversized marker files", posix, t => {
+  const { home, check, admin, tree } = projectFixture(t);
+  const cmd = "cd ~/orbit-review-20261217 && pwd";
+  const marker = join(tree, ".git");
+  const adminFile = join(admin, "gitdir");
+  const markerText = "gitdir: " + admin + "\n";
+  const adminText = marker + "\n";
+  assert.ok(check(cmd));
+  const target = join(home, "marker-target");
+  writeFileSync(target, markerText);
+  rmSync(marker, { force: true });
+  symlinkSync(target, marker);
+  assert.equal(check(cmd), undefined, "symlink marker");
+  rmSync(marker, { force: true });
+  linkSync(target, marker);
+  assert.equal(check(cmd), undefined, "hardlink marker");
+  rmSync(marker, { force: true });
+  writeFileSync(marker, markerText + "x".repeat(4096));
+  assert.equal(check(cmd), undefined, "oversized marker");
+  writeFileSync(marker, markerText);
+  assert.ok(check(cmd));
+
+  const adminTarget = join(home, "admin-target");
+  writeFileSync(adminTarget, adminText);
+  rmSync(adminFile, { force: true });
+  symlinkSync(adminTarget, adminFile);
+  assert.equal(check(cmd), undefined, "symlink admin gitdir");
+  rmSync(adminFile, { force: true });
+  linkSync(adminTarget, adminFile);
+  assert.equal(check(cmd), undefined, "hardlink admin gitdir");
+  rmSync(adminFile, { force: true });
+  writeFileSync(adminFile, adminText + "x".repeat(4096));
+  assert.equal(check(cmd), undefined, "oversized admin gitdir");
+  writeFileSync(adminFile, adminText);
+  assert.ok(check(cmd));
+});
+
+test("node read primitive checks absolute paths through the project-family gate", posix, t => {
+  const { decide, outsideDecide, repo, tree, home } = projectFixture(t);
+  const check = (command: string) => decide("execute", { command }, "Bash");
+  const read = (target: string) => `node -e 'console.log(require("fs").readFileSync("${target}", "utf8"))'`;
+  assert.equal(check(read(join(repo, "src/example.ts"))), "查看 · node 读取");
+  assert.equal(check(read(join(tree, "src/example.ts"))), "查看 · node 读取");
+  mkdirSync(join(repo, ".ssh"), { recursive: true });
+  for (const target of [".ssh/id_rsa", "src/.env", "src/cert.pfx"]) {
+    writeFileSync(join(repo, target), "fixture");
+    assert.equal(check(read(join(repo, target))), undefined, target);
+  }
+  for (const target of [join(home, "project/readme.md"), "/etc/hosts"]) {
+    assert.equal(check(read(target)), undefined, target);
+  }
+  assert.equal(outsideDecide("execute", { command: read(join(repo, "src/example.ts")) }, "Bash"), undefined);
+});
+
+test("abnormal HOME fails closed for project-family reads", posix, t => {
+  const { home, check } = projectFixture(t);
+  const valid = "cd ~/orbit-repo && pwd";
+  const file = "cat ~/orbit-repo/src/example.ts";
+  assert.ok(check(valid));
+  try {
+    process.env.HOME = home + "/";
+    assert.equal(check(valid), undefined, "trailing slash cd");
+    assert.equal(check(file), undefined, "trailing slash file");
+    process.env.HOME = "relative-home";
+    assert.equal(check(valid), undefined, "relative cd");
+    assert.equal(check(file), undefined, "relative file");
+    symlinkSync(home, join(home, "homelink"), "dir");
+    process.env.HOME = join(home, "homelink");
+    assert.equal(check(valid), undefined, "symlink cd");
+    assert.equal(check(file), undefined, "symlink file");
+  } finally {
+    process.env.HOME = home;
+  }
+  assert.ok(check(valid));
+});
+
 test("CodeBuddy releases a project grep once but queues a linked read for a human", posix, async t => {
   const { repo } = projectFixture(t);
-  const { session, ask, log } = live(t);
+  const { session, ask, log } = live(t, "codebuddy", repo);
   const command = "cd ~/orbit-repo && grep sample src/example.ts";
   const safe = ask("project", "Bash", { command });
   assert.equal(session.pendingPermissions().length, 0);
@@ -501,4 +595,14 @@ test("CodeBuddy releases a project grep once but queues a linked read for a huma
   session.resolvePermission("run:linked", "reject");
   assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "no" } });
   assert.deepEqual(log.read().events.map(row => row.summary), ["查看 · cd && 查看 · grep"]);
+});
+
+
+test("an unrelated workspace still requires manual approval for project reads", posix, async t => {
+  projectFixture(t);
+  const { session, ask } = live(t);
+  const pending = ask("cross", "Bash", { command: "cd ~/orbit-repo && grep sample src/example.ts" });
+  assert.equal(session.pendingPermissions().length, 1);
+  session.resolvePermission("run:cross", "reject");
+  assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "no" } });
 });
