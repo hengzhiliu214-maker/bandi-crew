@@ -1,0 +1,36 @@
+# AUTHORS
+
+Bandi Crew · 班底队 is a derivative of [Orbit](https://github.com/kevinforge/orbit)
+(MIT, Copyright (c) 2026 Kevin Forge, baseline `b6ec17d` / v1.4.0).
+This file lists contributors; copyright and licensing are governed by `LICENSE`
+(unchanged upstream text). AI seats are contributors, not maintainers or accountable parties.
+Commit counts below are author-field counts in `b6ec17d..687d6ae` (92 derivative
+commits, merges included) and do not represent share of work. Historical author
+names and emails are published as they appear in the preserved history, with the
+maintainer's confirmation.
+
+## Maintainer
+
+- 小志 (Xiao Zhi), GitHub `hengzhiliu214-maker` — initiator, product designer, maintainer:
+  product decisions, review, merge and release responsibility.
+  - `hengzhi <hengzhi@hengzhideMBP.lan>` and `hengzhi <hengzhi@hengzhideMacBook-Pro.local>` — 64 commits
+  - `hengzhiliu214-maker <hengzhiliu214@gmail.com>`,
+    `hengzhiliu214-maker <hengzhiliu214-maker@users.noreply.github.com>` and
+    `hengzhiliu214-maker <306390436+hengzhiliu214-maker@users.noreply.github.com>` — 7 commits
+
+## Contributors (AI seats)
+
+- Muse `<muse@localhost>` / `<muse@local>` — 12 commits (local placeholder emails, not a GitHub account)
+- DeepSeek-Harness `<deepseek-harness@local>` — 7 commits (local placeholder email)
+- Codex `<codex@bandi-crew.local>` — 2 commits (local placeholder email)
+- CodeBuddy, Antigravity/Gemini and others: review and documentation work recorded in
+  commit messages, not always in the author field. See docs/ATTRIBUTION.md.
+
+The 92 historical commits carry no uniform AI attribution trailers; trailers are used
+from the v0.1.0 release commit onward.
+
+## Upstream
+
+- Kevin Forge and the Orbit contributors (`b6ec17d` and earlier): `Kevin`, `QianzhenSun`,
+  `zamaochick`, `dependabot[bot]` and others. Upstream copyright and license: see `LICENSE`.
+  Bandi Crew is not an official Orbit release and is not endorsed by Kevin Forge.

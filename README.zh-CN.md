@@ -1,203 +1,97 @@
-# Orbit
+# Bandi Crew · 班底队
 
-<p align="center">
-  <strong>中文</strong> · <a href="README.md">English</a>
-</p>
+**普通人自己的 AI 班底：派活、盯活、验活，你说了算。**
+**Your own AI crew. You assign, they deliver with proof.**
 
-<p align="center">
-  <strong>一个以本地优先为原则、支持人机协作的多 Agent 工作台。</strong>
-</p>
+**中文**（本页） · [English](#english)
 
-<p align="center">
-  在一个工作区和会话中，协调 Claude Code、Codex 与 CodeBuddy 多个数字员工共同完成任务。
-</p>
+> 早期版本说明：v0.1.0，仓库 https://github.com/hengzhiliu214-maker/bandi-crew ；尚无 npm 包与安装包，从源码启动。凡未确认处均明确标「未确认」。
 
-<p align="center">
-  <a href="https://github.com/kevinforge/orbit/actions/workflows/ci.yml"><img src="https://github.com/kevinforge/orbit/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.12.0-339933.svg" alt="Node.js 22.12.0 或更高版本"></a>
-</p>
+---
 
-## Orbit 是什么
+## 30 秒看懂
 
-Orbit 可以把一个本地项目目录变成一个数字员工协作工作台。你可以创建一支由多个数字员工组成的团队，为每个员工配置角色、提示词和执行运行时，再通过一个共享会话来安排需求澄清、方案设计、代码实现、测试验证和任务交接。
+- **是什么？** 一个在你电脑浏览器里打开的 AI 班底工作台。你给几个 AI 助手（这里叫「席位」）分好角色、把活派出去，然后看谁在干活、谁卡住了、谁在等你点头；最后凭「留下了哪些文件、留下了什么记录」验收，而不是只听一句「做完了」。
+- **为谁？** 不会写代码的创作者、小商家、一人公司：想同时用几个 AI 帮忙，又不想把拍板权交给黑盒。
+- **第一天能完成什么？** 在自己电脑上打开工作台、建一个工作区、给一个 AI 席位派一件小事，再让另一个席位复核；你直接看工作区里新留下的文件和记录，决定收工还是再来一轮。（今天还差几步手动操作，见下。）
+- **和 Orbit 什么关系？** 基于 Kevin Forge 的 [Orbit](https://github.com/kevinforge/orbit)（MIT，© 2026 Kevin Forge）衍生开发。原版权归 Kevin Forge 与 Orbit 贡献者所有；我们的修改与新增同样按 MIT 发布，原有许可文本保留，上游致谢已写入 `NOTICE`。不是 Orbit 官方版本，也不代表 Kevin Forge 背书。
+- **AI 参与了多少？** 小志是发起人、产品设计者和维护者，保留最终决定、合并与发布责任；实现、复核、测试、文档都有 AI 席位实质参与（提交记录里可见 Muse、DeepSeek-Harness，提交说明里记录了 Codex、CodeBuddy 等）。AI 席位是贡献者，不是维护者或责任方；详见文末「署名与 AI 参与」。
 
-员工通过 Agent Client Protocol（ACP）连接 Claude Code、Codex 或 CodeBuddy。Orbit 负责工作区、会话历史、任务路由、任务队列、审批、会话连续性和 UI；具体的模型访问与工具执行仍由用户选择的运行时负责。
+## 开始前先说实话：这是早期版本
 
-## 📦 班底队安装
+定位是给非程序员的，但今天这一版**还没做到开箱即用**：启动要自己在终端敲命令，还要自备一个能登录使用的 AI 工具（下面叫「本地工具」）。如果你不熟命令行，最好请身边懂行的朋友照下方折叠的安装说明装一次；装好之后，日常使用都在浏览器里。
 
-拿到本版源码并核对校验值后，在解压目录用 **Node.js ≥22.12.0** 执行 `npm start`。无需 Bun，会按锁文件安装依赖、构建网页并前台启动。按日志打开本机地址。新会话默认「向我审批」。展开一个数字员工，点击「验证回复」；找到命令不代表已登录。
+**现在你需要的基础：**
 
-[十分钟验收与排错](docs/BANDI-INSTALL.md) · 上游 Orbit 的公开 npm 包不含此版本。
+- 一台电脑，装有 **Node.js 22.12 或更高版本**（22.0–22.11 不够，构建会失败）。
+- **今天的源码**：克隆本仓库 `git clone https://github.com/hengzhiliu214-maker/bandi-crew.git`，由懂行的朋友按文末折叠说明启动；尚无 npm 包与安装包（日常开发启动不需要 Bun；若执行完整构建命令 `npm run build`，必须另装 Bun，否则会直接报错退出）。
+- 别用上游命令安装：`npm install -g @kevinforge/orbit` 与 `orbit` 是上游原版 Orbit 的旧安装方式，**不包含班底队的改动**，不要把它当成本版的安装说明。
+- **至少一个**已安装并登录的本机 AI 工具（下面表格里的「本地工具」）；六个席位不用全装，首日推荐先试已有实测的 OpenAI Codex。
 
-## 实际协作演示
+**席位 = 你的 AI 助手；本地工具 = 它在后台实际干活的引擎。** 每个席位用你自己的账号；Bandi Crew 不替你登录、不额外保存密码。额度页会借用本机已有的登录状态联网查询余额，查不到会标「需登录 / 未配置」，不当作 0。腾讯积分额度需要本机配置过 dsh 凭据才能查到。
 
-Orbit 可以把一个未指定员工的目标交给内部监工，自动组织复杂协作：监工拆解任务，多个专业员工并行调研，核验员工复核交付物，最后由监工在同一会话中完成汇总。
+| 席位 | 链路状态 | 开工前要准备什么 | 额度 / 账号 |
+| --- | --- | --- | --- |
+| OpenAI Codex | 首日推荐（已有实测） | 安装并登录 Codex；适配器已内置 | 你的 OpenAI/Codex 账号；额度页显示每周窗口余量 |
+| Claude Code | 原生链路未确认（历史实测停在登录环节） | 安装并登录 Claude Code；适配器已内置 | 你的 Claude 账号与额度 |
+| CodeBuddy | 未确认 | 另装并登录 CodeBuddy 命令行工具（安装命令见折叠说明） | 你的腾讯/CodeBuddy 账号；腾讯积分需本机有 dsh 凭据才能查到 |
+| DeepSeek Harness（dsh） | 未确认 | 安装并登录支持本工作台的 dsh（版本要求见折叠说明） | 你的 DeepSeek 账号或密钥；API 余额与账号余额分开显示，不合计 |
+| WorkBuddy | 原生链路未确认 | 安装 WorkBuddy 桌面应用（与 CodeBuddy 是两个独立席位） | 你的 WorkBuddy 账号；腾讯积分同上，需本机 dsh 凭据 |
+| Antigravity | 原生链路未确认 | 安装并登录 Antigravity（`agy`，细节见折叠说明） | 你的 Google / Antigravity 账号；额度页显示 Gemini 与 Claude/GPT 窗口余量 |
 
-![Orbit 复杂协作演示](assets/orbit-complex-collaboration-demo.gif)
+## 第一天剧本（5 步，大白话）
 
-该 GIF 来自一次真实的 ACP/模型运行，使用了 Claude Code、Codex 和 CodeBuddy 的数字员工，并开启“复杂协作”模式。演示工程与 Orbit 源码隔离，画面中不包含个人工作区信息。
+**发第一条任务前先做这一步：** 新浏览器首次打开时，审批模式默认是「**完全批准**」——AI 可以不先问你直接动手。请先在界面上手动切到「**向我审批**」。
 
-## 为什么使用 Orbit
+1. **打开。** 按文末折叠说明启动，浏览器访问 `http://localhost:4317`。
+2. **安家。** 选一个本机文件夹当工作区；给 AI 助手（席位）起名字，挑它用哪个已登录的本地工具（只建一个也行，多个可以分工）。
+3. **派活。** 在会话里写 `@席位名: 要它做的事`，比如 `@写作助手: 把这三个选题各写一段 100 字开头，标出出处`。
+4. **盯活。** 看右边的「现在」面板：谁在跑、谁在排队、谁卡住了、谁在等你审批或补充信息。（该面板今天只读展示。）
+5. **验活、拍板。** 直接打开工作区里新生成或改动的文件，对照产出记录决定收工还是再追问；也可以让另一个席位复核。今天在浏览器里能走完的就是这一闭环——派活、看「现在」面板、核对产出的本地文件并决定是否再派一轮。
 
-- **一个会话，多个专业角色。** 需求、设计、实现和验证都在同一条可见的工作流中完成。
-- **由人控制任务路由。** 可以明确指派某个员工，也可以在复杂协作模式下交给内部监工协调。
-- **每个员工可以选择不同运行时。** 同一个团队可以混用 Claude Code、Codex 和 CodeBuddy，之后也能在 UI 中重新调整。
-- **本地优先。** 工作区、消息、配置、运行时会话、附件和终端记录保存在本机 `~/.orbit`。
-- **执行过程可恢复。** 每个员工都有独立任务队列，任务状态会实时显示，支持审批、取消、中断和失败恢复。
+**今天浏览器里还做不到的：**「待裁定卡」的建卡、签收与裁定目前没有浏览器按钮，只有懂行的朋友通过本机接口才能操作；「现在」面板只负责展示收到的卡。**底线：** 签收只表示「我看到了」，不等于放行；不裁定，这个阶段不会自动续派下一轮，但不会打断正在跑的任务。
 
-## 工作原理
+## 已知限制（诚实一句）
 
-```mermaid
-flowchart LR
-    User[用户] --> UI[Orbit 网页工作台]
-    UI --> Router[消息路由器]
-    Router --> Queue[员工任务队列]
-    Queue --> Adapter[统一 ACP 运行时层]
-    Adapter --> Claude[Claude Code]
-    Adapter --> Codex[Codex]
-    Adapter --> CodeBuddy[CodeBuddy]
-    Claude --> Events[ACP 事件与结果]
-    Codex --> Events
-    CodeBuddy --> Events
-    Events --> UI
-    Router --> Store[(本地消息存储)]
-    Events --> Store
-```
+- 这是早期版本：要从命令行起步（Node.js 22.12+ 加自备已登录的本地工具），完整构建另需 Bun。
+- 新浏览器默认「完全批准」，发任务前必须手动切到「向我审批」。
+- 还没有 npm 包与安装包；从本仓库源码启动。数据目录仍为 `~/.orbit`（见下）。
+- 签收与裁定没有界面按钮，只支持本机接口；「现在」面板只读；面板里部分裁定提示仍写着开发代号「Muse」，实际拍板人是你自己。
+- 换会话带上下文（检查点）要手动生成；本地服务只绑本机且接口没有账号鉴权，别暴露到公网。
+- 额度页只借用本机已有登录状态联网查余额，不替你登录，也不额外保存密码；腾讯积分查询依赖本机已配置 dsh 凭据。
+- Claude Code、WorkBuddy、Antigravity 的原生链路尚未验证通过；首日建议从已有实测的 OpenAI Codex 起步。
 
-三个运行时都通过 stdio 上的 ACP v1 和换行分隔的 JSON-RPC 通信。Orbit 把它们的流式更新转换成统一的活动模型，同时把运行时差异限制在各自的适配器中。
+---
 
-## 核心概念
+<details>
+<summary><strong>给帮你装机的朋友看：安装命令、版本要求与接口说明</strong>（非程序员可跳过）</summary>
 
-| 概念 | 含义 |
-| --- | --- |
-| 工作区 | 一个本地项目目录，拥有独立的数字员工配置和协作数据。 |
-| 会话 | 工作区中的持久化对话频道。一个工作区可以同时管理多个会话。 |
-| 数字员工 | 由用户配置的角色，包含显示名称、提示词、启用状态和运行时。 |
-| 指派 | 使用 `@显示名称:` 指派任务。显示名称是公开路由标识，内部 ID 不用于公开指派。 |
-| 运行时会话 | 员工下一次运行时通过 ACP 恢复的供应商侧会话。 |
+- **Node.js 要求 ≥ 22.12.0**（构建链 Vite 8.1.3 要求；22.0–22.11 会失败）。
+- **启动（仅需前端构建，不需要 Bun）**：在源码根目录依次执行 `npm ci`、`npx vite build`、`npm run dev`，然后打开 `http://localhost:4317`。
+- **完整构建 `npm run build` 另需 Bun**：该命令会执行 `tsc --noEmit && vite build && node scripts/build-standalone.mjs`；未安装 `bun` 时脚本会打印错误并 `process.exit(1)`。日常开发启动可不用它。
+- **不要使用**上游 `npm install -g @kevinforge/orbit` / `orbit` 命令：那是上游原版 Orbit（`b6ec17d` / v1.4.0），不含本版 92 个衍生提交的改动。
+- **席位与本地工具**：供非程序员阅读的「席位」指 AI 助手；一个席位绑定一个已登录的本地工具（运行时）。具体安装要点：
+  - Claude Code：安装并登录 Claude Code，适配器已内置。
+  - OpenAI Codex：安装并登录 Codex，适配器已内置；已有真实短单实测，首日推荐。
+  - CodeBuddy：`npm install -g @tencent-ai/codebuddy-code` 并登录；与 WorkBuddy 是两个独立席位。
+  - DeepSeek Harness（dsh）：需支持 ACP 的 dsh（代码注释要求 `0.2.1-rc.3` 及以上）；额度读取本机 `~/.dsh/.credentials.yaml` 里的 DeepSeek API Key / 登录账号。
+  - WorkBuddy：安装 WorkBuddy 桌面应用，驱动其自带 CLI。
+  - Antigravity：安装 `agy`（macOS 默认在 `~/.local/bin/agy`），在终端执行 `agy acp --login` 登录个人 Google 账号。
+- **额度来源**：额度页读取本机已有登录凭据，向厂商接口联网查询余额；腾讯积分（CodeBuddy / WorkBuddy）通过 `~/.dsh/.credentials.yaml` 经 dsh 查询，未配置该凭据则查不到。
+- **待裁定卡与接口**：浏览器聊天发 `@席位名:` 走 `POST /api/messages`，不会建卡也不会触发停线；「现在」面板只读轮询 `GET /api/brain/now`。待裁定卡目前仅支持本机接口创建与推进：`POST /api/brain/gate/cards`、`POST /api/brain/gate/cards/:stage/ack`、`POST /api/brain/gate/cards/:stage/decisions`。本机接口无账号鉴权，只绑本机，切勿暴露到公网。
+- **界面写死的名称**：`NowPanel.tsx` 中部分提示写死「待 Muse 裁定 / 责任人：Muse（大脑）」，Muse 是开发代号，实际拍板人是你自己。
+- **尚未改名**：数据目录仍为 `~/.orbit`，内部二进制与部分界面文案仍带 Orbit 名称；仓库与产品名为 Bandi Crew · 班底队。
 
-## 三种协作模式
+</details>
 
-每个会话都有一种协作模式。模式决定消息如何路由，但不会清除员工已经保存的运行时会话。
+## 署名与 AI 参与
 
-| 模式 | 适合场景 | 路由行为 |
-| --- | --- | --- |
-| **普通对话** | 与一个员工持续聚焦沟通 | 使用 `@显示名称:` 指派一个员工；后续不带标记的消息继续交给该员工。 |
-| **简单协作** | 用户明确组织多个员工协作 | 可以在一条消息中指派一个或多个员工；员工在确有需要时互相交接。 |
-| **复杂协作** | 需要拆解、跟进和收敛的目标 | 不写指派标记，直接描述目标，由内部监工调度已配置的员工。 |
+- 事实基线：v0.1.0 基线 `687d6ae` 之上的发布提交，上游基线 `b6ec17d`（Orbit v1.4.0）；`b6ec17d` 之后共 92 个衍生提交，历史原样保留。
+- 现有 92 个衍生提交未见统一的 AI 署名 trailer，AI 参与主要见于提交作者名与提交说明；自 v0.1.0 发布提交起启用 trailer。详见 [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) 与 [AUTHORS](AUTHORS)。
+- `LICENSE` 保留上游原文；上游致谢见 [NOTICE](NOTICE)。
 
-复杂协作中的监工是内部协调器，不是第五个数字员工。普通的 `@名称` 只是文本引用，只有 `@名称:` 才会真正创建任务指派。
+---
 
-协作提示词对所有团队都遵守依赖关系：独立任务可以并行，存在依赖的任务必须等待前置结果。普通对话始终只面向一位员工。
+## 文档
 
-## 内置团队
-
-“软件开发团队”模板默认包含四个可以编辑的数字员工：
-
-| 显示名称 | 默认职责 |
-| --- | --- |
-| `范同经` | 澄清目标、范围和验收标准。 |
-| `甄架构` | 设计方案并评估实现风险。 |
-| `蔡一平` | 修改文件、运行命令并实现功能。 |
-| `田小坑` | 验证行为并报告回归问题。 |
-
-名称、提示词、启用状态和运行时都可以修改。你也可以创建空白工作区，完全按照自己的业务建立团队。
-
-## 快速开始
-
-### 环境要求
-
-- Node.js 22.12.0 或更高版本。
-- 至少安装并登录一个运行时：Claude Code、Codex，或支持 ACP 的 CodeBuddy。
-- 如果要从源码构建独立可执行文件，还需要 Bun。
-
-Orbit 已经内置 Claude Code 和 Codex 的 ACP 协议适配器，不需要额外安装 `claude-agent-acp` 或 `codex-acp`。CodeBuddy 需要单独安装，例如执行 `npm install -g @tencent-ai/codebuddy-code`，并且必须能在本机运行 ACP 模式。
-
-### 启动
-
-源码用 `npm start`；同平台便携包解压后用 `./bin/orbit`。按日志打开回环地址；本地接口无账号鉴权。仅完整编译 `npm run build` 另需 Bun（实测 1.4.5，非最低版本声明）。便携目录保留 bin、ui、runtime 三者。[构建说明](docs/standalone-build.md)
-
-### 发出第一条任务
-
-1. 创建工作区并选择本地项目目录。
-2. 选择“软件开发团队”模板，或者创建空白团队。
-3. 打开数字员工设置，确认每个员工选择的运行时可用。
-4. 使用 UI 中显示的准确名称发出指派：
-
-```text
-@甄架构: 检查这个项目的结构，并提出一个尽量小的实现方案。
-```
-
-如果希望并行安排独立工作：
-
-```text
-@蔡一平: 实现这个修复。@田小坑: 准备回归检查清单。
-```
-
-在“复杂协作”模式下，也可以不写指派标记，直接描述目标，由内部监工协调启用的团队。
-
-完整的第一次使用流程请阅读[中文快速上手](docs/QUICKSTART.zh-CN.md)，英文读者可以阅读 [Quickstart](docs/QUICKSTART.md)。
-
-## 功能
-
-- 支持普通对话、明确协作和监工协作三种模式。
-- 支持自定义数字员工和可复用的工作区团队模板。
-- 支持 Claude Code ACP、Codex ACP 和 CodeBuddy ACP 运行时适配器。
-- 每条消息支持“向我审批”或“当前任务完全批准”两种审批模式。
-- 支持人工处理权限请求，以及表单和外部 URL 两种结构化反问。
-- 每个员工拥有 FIFO 任务队列，支持取消、中断和失败状态管理。
-- 支持多个会话后台运行，并实时显示员工活动。
-- 持久化保存消息历史、运行时会话、附件和终端记录。
-- 提供协作洞察，展示任务结果、执行时间线和耗时趋势。
-- 使用本地 HTTP 服务、React UI、SSE 事件流和跨平台独立可执行文件。
-
-## 数据与隐私
-
-Orbit 自身的产品数据保存在本机 `~/.orbit`，不会写入当前代码仓库。运行时的登录状态、模型服务和网络行为由你选择的供应商 CLI 决定，因此需要遵循对应供应商的账号和网络策略。
-
-在备份、迁移、保留或重置 Orbit 数据前，请先阅读[本地数据目录说明](docs/DATA_DIRECTORY.md)。如果要基于员工名称或指派标记开发集成，请先阅读[术语与路由规则](docs/TERMINOLOGY_AND_ROUTING.md)。
-
-## 文档索引
-
-| 需求 | 文档 |
-| --- | --- |
-| 第一次使用 | [中文快速上手](docs/QUICKSTART.zh-CN.md) · [Quickstart](docs/QUICKSTART.md) |
-| 运行时与模块设计 | [Architecture](docs/ARCHITECTURE.md) |
-| `~/.orbit` 文件布局 | [Data Directory](docs/DATA_DIRECTORY.md) |
-| 产品术语与路由规则 | [Terminology And Routing](docs/TERMINOLOGY_AND_ROUTING.md) |
-| 独立可执行文件和安装包 | [Standalone Build](docs/standalone-build.md) |
-| 开发与 Pull Request | [Contributing](CONTRIBUTING.md) |
-| 发布验证 | [Release Checklist](docs/RELEASE_CHECKLIST.md) |
-| 支持与安全问题 | [Support](SUPPORT.md) · [Security](SECURITY.md) |
-
-## 开发
-
-```powershell
-npm ci
-npm run dev
-npm run test
-npm run build
-npm run smoke:start
-npm run smoke:port-conflict
-npm run release:check
-```
-
-`npm run build` 会进行 TypeScript 类型检查、构建 Vite UI，并使用 Bun 编译独立可执行文件。`npm run build:all` 会为所有支持的平台生成安装包。提交 Pull Request 前，请根据改动范围运行对应检查，并准确报告实际执行过的命令。
-
-## 项目状态
-
-当前稳定版本线是 `v1.4.0`。仓库已经包含用于验证它的 CI、发布、支持、安全和贡献流程。当前版本说明见
-[v1.4.0 发布说明](docs/RELEASE_NOTES_v1.4.0.md)，标签发布和跨平台证据要求见[发布检查清单](docs/RELEASE_CHECKLIST.md)。
-
-## 参与贡献
-
-欢迎提交 Bug、功能建议和 Pull Request。修改代码前请先阅读[贡献指南](CONTRIBUTING.md)。项目的共享 Agent 规则集中在 [AGENTS.md](AGENTS.md)；`CLAUDE.md` 和 `CODEBUDDY.md` 是导入同一份规则的宿主适配入口。
-
-## 许可证
-
-Orbit 使用 [MIT License](LICENSE) 开源。
-
-## 支持与安全
-
-可复现的 Bug 和功能建议请提交到 [GitHub Issues](https://github.com/kevinforge/orbit/issues)。安全问题不要公开发布，请按照 [SECURITY.md](SECURITY.md) 的流程报告。一般支持范围见 [SUPPORT.md](SUPPORT.md)。
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SUPPORT.md](SUPPORT.md) · [docs/RELEASE_NOTES_v0.1.0.md](docs/RELEASE_NOTES_v0.1.0.md) · [docs/DATA_DIRECTORY.md](docs/DATA_DIRECTORY.md) · [docs/ATTRIBUTION.md](docs/ATTRIBUTION.md) · [AUTHORS](AUTHORS) · [NOTICE](NOTICE) · [LICENSE](LICENSE)

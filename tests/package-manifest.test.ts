@@ -75,13 +75,13 @@ test("default test script uses complete cross-platform discovery", () => {
 test("package exposes open source metadata", () => {
   const manifest = readPackageJson();
 
-  assert.equal(manifest.name, "@kevinforge/orbit");
+  assert.equal(manifest.name, "bandi-crew");
   assert.equal(manifest.license, "MIT");
   assert.equal(manifest.publishConfig?.access, "public");
   assert.equal(manifest.repository?.type, "git");
-  assert.equal(manifest.repository?.url, "git+https://github.com/kevinforge/orbit.git");
-  assert.equal(manifest.bugs?.url, "https://github.com/kevinforge/orbit/issues");
-  assert.equal(manifest.homepage, "https://github.com/kevinforge/orbit#readme");
+  assert.equal(manifest.repository?.url, "git+https://github.com/hengzhiliu214-maker/bandi-crew.git");
+  assert.equal(manifest.bugs?.url, "https://github.com/hengzhiliu214-maker/bandi-crew/issues");
+  assert.equal(manifest.homepage, "https://github.com/hengzhiliu214-maker/bandi-crew#readme");
   assert.ok(manifest.keywords?.includes("local-first"));
   assert.ok(manifest.keywords?.includes("agents"));
 });

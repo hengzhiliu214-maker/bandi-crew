@@ -1,17 +1,17 @@
 {
-  "name": "@kevinforge/orbit",
-  "version": "1.4.0",
+  "name": "bandi-crew",
+  "version": "0.1.0",
   "private": false,
-  "description": "Local-first workspace for coordinating CLI-backed digital employees.",
+  "description": "Bandi Crew · 班底队 — your own AI crew. You assign, they deliver with proof.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kevinforge/orbit.git"
+    "url": "git+https://github.com/hengzhiliu214-maker/bandi-crew.git"
   },
   "bugs": {
-    "url": "https://github.com/kevinforge/orbit/issues"
+    "url": "https://github.com/hengzhiliu214-maker/bandi-crew/issues"
   },
-  "homepage": "https://github.com/kevinforge/orbit#readme",
+  "homepage": "https://github.com/hengzhiliu214-maker/bandi-crew#readme",
   "publishConfig": {
     "access": "public"
   },
@@ -30,6 +30,7 @@
     }
   },
   "bin": {
+    "bandi-crew": "bin/orbit.js",
     "orbit": "bin/orbit.js"
   },
   "engines": {
@@ -50,8 +51,8 @@
     "build:all": "tsc --noEmit && vite build && node scripts/build-standalone.mjs --all --package-layout",
     "package:portable": "node scripts/package-portable.mjs",
     "package:npm": "node scripts/assemble-npm-package.mjs",
-    "release:check": "node scripts/verify-release-readiness.mjs v1.4.0",
-    "release:check:strict": "node scripts/verify-release-readiness.mjs v1.4.0 --strict",
+    "release:check": "node scripts/verify-release-readiness.mjs v0.1.0",
+    "release:check:strict": "node scripts/verify-release-readiness.mjs v0.1.0 --strict",
     "smoke:start": "node scripts/smoke-start.mjs",
     "smoke:port-conflict": "node scripts/smoke-port-conflict.mjs",
     "test": "node scripts/run-tests.mjs",

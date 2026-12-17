@@ -61,9 +61,9 @@ for (const relativePath of requiredFiles) {
 
 record(packageJson.private === false, "package.json is publishable with private=false.");
 record(
-  packageJson.name === "@kevinforge/orbit",
-  "package.json uses owned npm package name @kevinforge/orbit.",
-  "package.json must use owned npm package name @kevinforge/orbit before public npm publish.",
+  packageJson.name === "bandi-crew",
+  "package.json uses package name bandi-crew.",
+  "package.json must use package name bandi-crew.",
 );
 record(packageJson.license === "MIT", "package.json declares the MIT license.");
 record(Boolean(packageJson.repository?.url), "package.json includes a repository URL.");

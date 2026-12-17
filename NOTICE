@@ -1,0 +1,16 @@
+Bandi Crew · 班底队
+Copyright (c) 2026 Kevin Forge (upstream Orbit) and the Bandi Crew contributors.
+
+Bandi Crew is a derivative work based on Orbit by Kevin Forge
+(https://github.com/kevinforge/orbit), baseline commit b6ec17d (Orbit v1.4.0),
+used under the MIT License. The upstream copyright notice and license text are
+preserved unchanged in the LICENSE file in this repository.
+
+Thank you to Kevin Forge and the Orbit contributors for the original work.
+Bandi Crew is an independent derivative project: it is not an official Orbit
+release, and Kevin Forge does not endorse it.
+
+Modifications and additions by 小志 (hengzhiliu214-maker) with AI seats
+(Muse, DeepSeek-Harness, Codex, CodeBuddy, Antigravity/Gemini and others)
+are likewise released under the MIT License. See AUTHORS and
+docs/ATTRIBUTION.md for contributor and AI-participation details.

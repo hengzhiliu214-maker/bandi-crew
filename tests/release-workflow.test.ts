@@ -58,7 +58,7 @@ test("github workflows use current action runtimes", () => {
   }
 });
 
-test("release workflow verifies, creates an npm package for every supported target, then publishes", () => {
+test("release workflow verifies and creates a package for every supported target, without npm publish", () => {
   assert.match(workflow, /platform: windows/);
   assert.match(workflow, /platform: linux/);
   assert.match(workflow, /platform: macos\s/);
@@ -92,16 +92,11 @@ test("release workflow verifies, creates an npm package for every supported targ
   assert.match(workflow, /"\$\{notes_args\[@\]\}"/);
   assert.match(workflow, /SHA256SUMS\.txt/);
   assert.match(workflow, /npm pack --pack-destination release --silent/);
-  assert.match(workflow, /release\/orbit-\$\{version\}-\$\{ASSET\}\.tgz/);
-  assert.match(workflow, /Publish npm package/);
-  assert.match(workflow, /needs: release/);
-  assert.match(workflow, /registry-url: https:\/\/registry\.npmjs\.org/);
+  assert.match(workflow, /release\/bandi-crew-\$\{version\}-\$\{ASSET\}\.tgz/);
   assert.match(workflow, /actions\/download-artifact@v4/);
   assert.match(workflow, /path: release-assets/);
-  assert.match(workflow, /npm run package:npm/);
-  assert.match(workflow, /npm publish --dry-run --access public --ignore-scripts/);
-  assert.match(workflow, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
-  assert.match(workflow, /npm publish --access public --ignore-scripts/);
+  assert.doesNotMatch(workflow, /npm publish/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN/);
   assert.doesNotMatch(workflow, /\.zip"/);
   assert.doesNotMatch(workflow, /\.tar\.gz"/);
 });
