@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +19,8 @@ import type { RuntimeEvent } from "../src/shared/types.ts";
 import { normalizeNowSnapshot } from "../src/ui/now-panel-model.ts";
 import { NowPanelContent } from "../src/ui/NowPanel.tsx";
 
-function fixture(t: TestContext) {
-  const base = mkdtempSync(join(tmpdir(), "orbit-policy-"));
+function fixture(t: TestContext, parent = tmpdir()) {
+  const base = mkdtempSync(join(parent, "orbit-policy-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const cwd = join(base, "project");
   mkdirSync(cwd);
@@ -376,4 +376,129 @@ test("compound reads pin cwd, redact arguments and reject ambiguous command lang
     "node -e 'console.log(require(\"fs\").writeFileSync(\"x\",\"utf8\"))'",
     "node -e \"console.log('$(id)')\"", "echo ok\n", "echo ok && npm test",
   ]) assert.equal(check(command), undefined, command);
+});
+
+function projectFixture(t: TestContext) {
+  const { base: home, decide } = fixture(t, realpathSync(tmpdir()));
+  const prior = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => {
+    if (prior === undefined) delete process.env.HOME;
+    else process.env.HOME = prior;
+  });
+  const repo = join(home, "orbit-repo");
+  const name = "orbit-review-20261217";
+  const tree = join(home, name);
+  const admin = join(repo, ".git/worktrees", name);
+  mkdirSync(admin, { recursive: true });
+  for (const dir of [repo, tree, join(home, "orbit-bandi-install-20261217"), join(home, "bandi-crew-20261217")]) {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src/example.ts"), "sample");
+  }
+  writeFileSync(join(tree, ".git"), "gitdir: " + admin + "\n");
+  writeFileSync(join(admin, "gitdir"), join(tree, ".git") + "\n");
+  const check = (command: string) => decide("execute", { command }, "Bash");
+  return { home, repo, tree, admin, decide, check };
+}
+
+const posix = { skip: process.platform === "win32" };
+
+test("shell reads accept exact projects, registered worktrees and the workspace without logging paths", posix, t => {
+  const { check, repo } = projectFixture(t);
+  assert.equal(check("cd ~/orbit-repo && grep -n 'sample' src/example.ts"), "查看 · cd && 查看 · grep");
+  for (const command of [
+    "cd " + repo + "/src && cat example.ts", "cd ~/orbit-bandi-install-20261217 && head src/example.ts",
+    "cd ~/bandi-crew-20261217/src && sed -n '1p' example.ts", "cd ~/orbit-review-20261217 && ls src",
+    "grep sample ~/orbit-repo/src/example.ts", "cat " + repo + "/src/example.ts", "cd ~/project && cat readme.md",
+  ]) {
+    const summary = check(command);
+    assert.ok(summary, command);
+    assert.doesNotMatch(summary, /orbit|bandi|project|example|sample|readme/);
+  }
+});
+
+test("home siblings, lookalikes, stale registrations and ambiguous cd stay manual", posix, t => {
+  const { home, check, admin, tree } = projectFixture(t);
+  for (const name of ["other", "orbit-repo-copy", "orbit-fake", "bandi-crew-202612170"]) mkdirSync(join(home, name));
+  for (const path of ["~", "~/", "~/other", "~/orbit-repo-copy", "~/orbit-fake", "~/bandi-crew-202612170",
+    "~/orbit-repo/../other", "~/other/../orbit-repo", "~/orbit-repo//src", "~/orbit-repo/missing",
+    "$HOME/orbit-repo", "~user/orbit-repo", "'~/orbit-repo'", home, "/"]) {
+    assert.equal(check("cd " + path + " && pwd"), undefined, path);
+  }
+  const cmd = "cd ~/orbit-review-20261217 && pwd";
+  assert.ok(check(cmd));
+  writeFileSync(join(admin, "gitdir"), join(home, "other/.git") + "\n");
+  assert.equal(check(cmd), undefined);
+  writeFileSync(join(admin, "gitdir"), join(tree, ".git") + "\n");
+  writeFileSync(join(tree, ".git"), "gitdir: /tmp/unknown\n");
+  assert.equal(check(cmd), undefined);
+});
+
+test("credential names and every linked path component veto project reads", posix, t => {
+  const { repo, home, check } = projectFixture(t);
+  const prefix = "cd ~/orbit-repo && ";
+  mkdirSync(join(home, ".ssh"));
+  writeFileSync(join(home, ".ssh/id_rsa"), "fixture");
+  writeFileSync(join(home, ".env"), "fixture");
+  for (const dir of [".ssh", ".aws", ".gnupg", ".envdir", "credentials-local", "SecretStore"]) {
+    mkdirSync(join(repo, dir));
+    writeFileSync(join(repo, dir, "data"), "fixture");
+    assert.equal(check("cd ~/orbit-repo/" + dir + " && pwd"), undefined, dir);
+    assert.equal(check(prefix + "grep x ./" + dir + "/data"), undefined, dir);
+  }
+  for (const file of [".env", ".envlocal", ".netrc", "credentials.json", "secretText", "client.pem", "rsa.KEY", "id_rsa.old"]) {
+    writeFileSync(join(repo, "src", file), "fixture");
+    assert.equal(check(prefix + "cat ./src/" + file), undefined, file);
+    assert.equal(check("grep x ~/orbit-repo/src/" + file), undefined, file);
+  }
+  writeFileSync(join(home, ".ssh/data"), "fixture");
+  symlinkSync(join(home, ".ssh"), join(repo, "alias"), "dir");
+  symlinkSync(join(home, ".env"), join(repo, "src/plain"));
+  linkSync(join(home, ".env"), join(repo, "hard"));
+  symlinkSync(join(repo, "src"), join(repo, "local"), "dir");
+  for (const command of ["cd ~/.ssh && ls", "cat ~/.env", prefix + "cat ../.ssh/id_rsa", prefix + "cat alias/data",
+    "cd ~/orbit-repo/alias && pwd", prefix + "grep x src/plain", "cat ~/orbit-repo/hard", prefix + "cat local/example.ts",
+    prefix + "cat src/../../.env", "cd ~/orbit-repo/src && cat " + repo + "/src/../src/example.ts",
+  ]) assert.equal(check(command), undefined, command);
+  rmSync(join(home, "bandi-crew-20261217"), { recursive: true });
+  symlinkSync(repo, join(home, "bandi-crew-20261217"), "dir");
+  assert.equal(check("cd ~/bandi-crew-20261217 && pwd"), undefined);
+});
+
+test("project authority never reaches structured tools, direct checks or mixed shell chains", posix, t => {
+  const { check, decide, repo } = projectFixture(t);
+  const path = join(repo, "src/example.ts");
+  for (const tail of ["rm src/example.ts", "echo x > out", "cat src/example.ts | tee out", "git push", "npm install",
+    "npm run build", "curl example.org", "unknown", "tsc --noEmit", "node --test src/example.test.ts", "cd ./src && pwd",
+    "cat readme.md", "cat ~/bandi-crew-20261217/src/example.ts", "pwd && ls && pwd && ls"]) {
+    assert.equal(check("cd ~/orbit-repo && " + tail), undefined, tail);
+  }
+  assert.equal(check("cat " + path + " && tsc --noEmit"), undefined);
+  assert.equal(decide("execute", { command: "cd ~/orbit-repo && pwd" }, "Unknown"), undefined);
+  assert.equal(decide("read", { path }, "Read"), undefined);
+  assert.equal(decide("write", { path, content: "x" }, "Write"), undefined);
+  assert.equal(decide("edit", { path, old_string: "a", new_string: "b" }, "Edit"), undefined);
+});
+
+test("credential ancestors cannot be hidden by a symlink in the selected cwd", posix, t => {
+  const { home, repo } = projectFixture(t);
+  mkdirSync(join(home, ".aws"));
+  symlinkSync(repo, join(home, ".aws/alias"), "dir");
+  assert.ok(workspaceScope(join(repo, "src")).accepts("example.ts", "read"));
+  assert.equal(workspaceScope(join(home, ".aws/alias/src")).accepts("example.ts", "read"), false);
+});
+
+test("CodeBuddy releases a project grep once but queues a linked read for a human", posix, async t => {
+  const { repo } = projectFixture(t);
+  const { session, ask, log } = live(t);
+  const command = "cd ~/orbit-repo && grep sample src/example.ts";
+  const safe = ask("project", "Bash", { command });
+  assert.equal(session.pendingPermissions().length, 0);
+  assert.deepEqual(await safe, { outcome: { outcome: "selected", optionId: "yes" } });
+  symlinkSync(join(repo, "src/example.ts"), join(repo, "alias"));
+  const pending = ask("linked", "Bash", { command: "cd ~/orbit-repo && cat alias" });
+  assert.equal(session.pendingPermissions().length, 1);
+  session.resolvePermission("run:linked", "reject");
+  assert.deepEqual(await pending, { outcome: { outcome: "selected", optionId: "no" } });
+  assert.deepEqual(log.read().events.map(row => row.summary), ["查看 · cd && 查看 · grep"]);
 });

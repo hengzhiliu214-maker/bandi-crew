@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentPermissionRequest } from "../shared/types.ts";
@@ -6,6 +6,7 @@ import type { AgentPermissionRequest } from "../shared/types.ts";
 /** ACP-private facts. Never spread these into a request, activity or ledger row. */
 export type ApprovalFacts = { rawInput: unknown; toolName?: string };
 type Scope = {
+  shellReads?: Scope;
   descend?: (path: string) => Scope | undefined;
   accepts: (path: string, operation: "read" | "write" | "list") => boolean;
 };
@@ -14,11 +15,12 @@ const credential = /password|passwd|credential|secret|token|api[_-]?key|private[
 const conflictingAction = /\b(?:rm|unlink|remove|delete|upload|curl|wget|install|push|deploy|sudo|publish)\b|https?:\/\/|删除|移除|上传|推送|部署|安装/i;
 const protectedPath = /(?:^|\/)(?:\.|Library(?:\/|$)|node_modules(?:\/|$)|(?:prod(?:uction)?|deploy|config|settings|infra|terraform|nginx|kubeconfig|dockerfile|compose|launchagents|launchdaemons|package(?:-lock)?\.json|makefile|scripts|hooks)(?:[._/-]|$))|[._-](?:prod(?:uction)?|config)(?:[._/-]|$)/i;
 
-/** Only the server-selected cwd grants authority. Reject aliases, even for new files. */
+/** Structured tools and direct checks stay confined to the server-selected cwd. */
 export function workspaceScope(cwd: string): Scope {
   const accepts: Scope["accepts"] = (path, operation) => {
     try {
-      if (!isAbsolute(cwd) || !path || path !== path.trim() || /[\\:\x00-\x1f~*?<>|]/.test(path)
+      if (!isAbsolute(cwd) || credential.test(cwd) || /(^|\/)\./.test(cwd)
+        || !path || path !== path.trim() || /[\\:\x00-\x1f~*?<>|]/.test(path)
         || path.split("/").includes("..") || path.includes("//")) return false;
       const root = realpathSync(cwd);
       if (!lstatSync(cwd).isDirectory() || root === realpathSync(homedir())
@@ -47,9 +49,51 @@ export function workspaceScope(cwd: string): Scope {
       return false;
     }
   };
+  return { accepts, shellReads: shellReadScope(cwd, accepts) };
+}
+
+// Never run Git or follow a caller-provided gitdir. Check both fixed, bounded
+// registration records; a directory name or a copied .git file alone is not proof.
+function knownProject(home: string, name: string): boolean {
+  if (["orbit-repo", "orbit-bandi-install-20261217", "bandi-crew-20261217"].includes(name)) return true;
+  if (!/^orbit-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return false;
+  const marker = join(home, name, ".git");
+  const admin = join(home, "orbit-repo", ".git", "worktrees", name);
+  function matches(file: string, expected: string) {
+    const stat = lstatSync(file);
+    return stat.isFile() && stat.nlink === 1 && stat.size <= 4096 && realpathSync(file) === file
+      && readFileSync(file, "utf8") === expected + "\n";
+  }
+  return matches(join(admin, "gitdir"), marker) && matches(marker, "gitdir: " + admin);
+}
+
+// This view is used only by the POSIX read grammar, never by structured tools,
+// tests or compilers. Keep the original spelling until accepts has checked ".."
+// and every component. A leading cd pins subsequent operands to that subtree.
+function shellReadScope(cwd: string, local: Scope["accepts"]): Scope {
+  function checked(path: string, op: "read" | "list"): string | undefined {
+    try {
+      if (!path.startsWith("~/") && !isAbsolute(path)) return local(path, op) ? resolve(cwd, path) : undefined;
+      const home = homedir();
+      if (!isAbsolute(home) || home === "/") return;
+      const absolute = path.startsWith("~/") ? home + path.slice(1) : path;
+      if (local(absolute, op)) return absolute;
+      if (!absolute.startsWith(home + "/")) return;
+      const name = absolute.slice(home.length + 1).split("/")[0];
+      if (!knownProject(home, name)) return;
+      const root = join(home, name);
+      if (realpathSync(root) !== root || !workspaceScope(root).accepts(absolute, op)) return;
+      return absolute;
+    } catch {
+      return;
+    }
+  }
   return {
-    accepts,
-    descend: path => accepts(path, "list") ? workspaceScope(resolve(cwd, path)) : undefined,
+    accepts: (path, op) => op !== "write" && checked(path, op) !== undefined,
+    descend: path => {
+      const dir = checked(path, "list");
+      return dir ? workspaceScope(dir) : undefined;
+    },
   };
 }
 
@@ -67,12 +111,12 @@ function commandSummary(command: string, scope: Scope): string | undefined {
   if (process.platform === "win32") return; // POSIX quoting only
 
   const summaries: string[] = [];
-  let here = scope;
+  let here = scope.shellReads ?? scope;
   for (const [index, cmd] of commands.entries()) {
     // One leading cd only. Bare relative names depend on the shell's CDPATH.
-    const cd = /^cd (\.|(?:\.\/|\/)[a-zA-Z0-9_./-]+)$/.exec(cmd);
+    const cd = /^cd (\.|(?:\.\/|~?\/)[a-zA-Z0-9_./-]+)$/.exec(cmd);
     if (cd && !index && commands.length > 1) {
-      const child = scope.descend?.(cd[1]);
+      const child = here.descend?.(cd[1]);
       if (!child || !child.accepts(".", "list")) return;
       here = child;
       summaries.push("查看 · cd");
@@ -91,9 +135,9 @@ function readOnlySummary(cmd: string, scope: Scope): string | undefined {
   if (/^git rev-parse (?:--short )?HEAD$/.test(cmd)) return "查看 · " + cmd;
   const basic = basicRead(cmd, scope);
   if (basic) return basic;
-  const grep = /^grep(?: -[niF]{1,3})? (?:[a-zA-Z0-9_./]+|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+") ([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
+  const grep = /^grep(?: -[niF]{1,3})? (?:[a-zA-Z0-9_./]+|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+") ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
   if (grep && scope.accepts(grep[1], "read") && !/^grep(?: -[niF]{1,3})? ['"]-/.test(cmd)) return "查看 · grep";
-  const sed = /^sed -n (['"]?)[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1 ([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
+  const sed = /^sed -n (['"]?)[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1 ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
   if (sed && scope.accepts(sed[2], "read")) return "查看 · sed";
   if (/^echo (?:[a-zA-Z0-9_./][a-zA-Z0-9_./ -]*|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+")$/.test(cmd)) return "查看 · echo";
   if (/^node -e (?:'console\.log\("(?:[a-zA-Z0-9_./ -]*)"\);?'|"console\.log\('[a-zA-Z0-9_./ -]*'\);?"|(['"])console\.log\((?:\d{1,12}|process\.version|process\.cwd\(\))\);?\1)$/.test(cmd)) return "查看 · node 打印";
@@ -103,7 +147,7 @@ function readOnlySummary(cmd: string, scope: Scope): string | undefined {
 
 function basicRead(command: string, scope: Scope): string | undefined {
   if (["pwd", "ls", "ls -l", "ls -la"].includes(command)) return "查看 · " + command;
-  const file = /^(cat|head|tail|ls) ([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(command);
+  const file = /^(cat|head|tail|ls) ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(command);
   if (file && scope.accepts(file[2], file[1] === "ls" ? "list" : "read")) return "查看 · " + file[1];
 }
 
