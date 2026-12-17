@@ -23,7 +23,7 @@ import { WorkAnalysisPanel } from "./WorkAnalysisPanel.tsx";
 import { GraphPanel } from "./GraphPanel.tsx";
 import { QuotaPanel } from "./QuotaPanel.tsx";
 import { NowPanel } from "./NowPanel.tsx";
-import { resolvePanelLayout } from "./panel-layout.ts";
+import { COMPACT_OVERLAY_MAX_WIDTH, resolvePanelLayout } from "./panel-layout.ts";
 import { extractTaskSummaryFromMessages, resolveRightPanelTab, type RightPanelTab } from "./now-panel-model.ts";
 import { FilePreviewPanel } from "./FilePreviewPanel.tsx";
 import * as TDesign from "tdesign-react";
@@ -254,7 +254,9 @@ export function App() {
       .catch(() => { /* presets are optional; the picker and config panel degrade gracefully */ });
   }, []);
   const [sidebarWidth, setSidebarWidth] = useState(() => loadSidebarWidth());
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const compactNav = useMediaQueryActive(`(max-width: ${COMPACT_OVERLAY_MAX_WIDTH}px)`);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(compactNav);
+  useEffect(() => { setSidebarCollapsed(compactNav); }, [compactNav]);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<DraftAttachmentInfo[]>([]);
   const [attachmentToast, setAttachmentToast] = useState<string | null>(null);
@@ -1610,6 +1612,7 @@ export function App() {
   }
 
   function chooseAgent(agentId: AgentId) {
+    if (compactNav) setSidebarCollapsed(true);
     const agentName = agentsById.get(agentId)?.label ?? agentId;
     setSelectedAgent(agentId);
     setContent((current) => {
@@ -1810,6 +1813,7 @@ export function App() {
     // Always return to the conversation view when a conversation is clicked,
     // even if it is already the active one (e.g. returning from 协作洞察).
     // The guard below only skips the redundant /switch request.
+    if (compactNav) setSidebarCollapsed(true);
     setActiveView("conversation");
     const workspaceId = targetWorkspaceId || state.workspace.id;
     if (conversationId === state.conversation.id) {
@@ -1836,6 +1840,7 @@ export function App() {
       body: JSON.stringify({}),
     });
     if (!response.ok) return;
+    if (compactNav) setSidebarCollapsed(true);
     setActiveView("conversation");
     // Expand the workspace so user sees the new conversation
     setExpandedWorkspaceIds((ids) => {
@@ -2051,6 +2056,10 @@ export function App() {
     previewOpen: previewPath !== null,
     previewWidth,
   });
+  // Use spare reading space for a separate team rail, never steal room from an inspector.
+  const splitNav = !sidebarCollapsed && !panelLayout.compact && panelLayout.chatWidth >= 700;
+  const columns = [...panelLayout.columns];
+  if (splitNav) columns[0] = `calc(${columns[0]} + var(--rail-width))`;
   const previewColumnActive = previewPath !== null && panelLayout.previewColumn;
   const graphColumnActive = graphPanelVisible && activeView === "conversation" && panelLayout.graphColumn;
   const graphOverlay = graphPanelVisible && activeView === "conversation" && panelLayout.graphOverlay;
@@ -2060,18 +2069,18 @@ export function App() {
     <main
       className={`shell ${sidebarCollapsed ? "sidebarCollapsed" : ""}${previewColumnActive ? " previewOpen" : ""}${graphColumnActive ? " graphOpen" : ""}`}
       style={{
-        gridTemplateColumns: panelLayout.columns.join(" "),
+        gridTemplateColumns: columns.join(" "),
         "--sidebar-resize-left": `${panelLayout.sidebarWidth}px`,
         ...(previewPath ? { "--preview-width": `${panelLayout.previewWidth}px` } : {}),
       } as CSSProperties}
     >
-      <aside className="sidebar" aria-label="工作区导航" aria-hidden={sidebarCollapsed}>
+      <aside className={splitNav ? "sidebar splitNav" : "sidebar"} aria-label="工作区导航" aria-hidden={sidebarCollapsed}>
         <div className="sidebarTop">
           <div className="brandBlock">
             <div className="brandMark"><img src="/assets/orbit-mark.png" alt="" />Orbit</div>
             <div className={`connection ${connectionState}`}>{connectionLabel(connectionState)}</div>
             <Tooltip content="隐藏侧边栏" placement="right">
-              <Button className="sidebarCollapseBtn" variant="text" shape="square" icon={<ChevronLeftIcon />} onClick={() => setSidebarCollapsed(true)} />
+              <Button className="sidebarCollapseBtn" aria-label="收起侧边栏" variant="text" shape="square" icon={<ChevronLeftIcon />} onClick={() => setSidebarCollapsed(true)} />
             </Tooltip>
           </div>
         </div>
@@ -2272,7 +2281,7 @@ export function App() {
           <button
             type="button"
             className={`sidebarUtilityBtn ${activeView === "analysis" ? "active" : ""}`}
-            onClick={() => setActiveView("analysis")}
+            onClick={() => { if (compactNav) setSidebarCollapsed(true); setActiveView("analysis"); }}
             disabled={!hasWorkspace}
             title="可观测"
           >

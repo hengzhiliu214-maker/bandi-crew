@@ -18,16 +18,19 @@ function Freshness({ entry, offline }: { entry: QuotaEntry; offline: boolean }) 
   );
 }
 
-function WindowRow({ bucket }: { bucket: QuotaWindow }) {
+const lowRemainingPercent = 20;
+
+function WindowRow({ bucket, stale }: { bucket: QuotaWindow; stale: boolean }) {
+  const low = !stale && bucket.remaining <= lowRemainingPercent;
   const amount = bucket.remaining > 0 && bucket.remaining < 0.01
     ? "<0.01%" : Number(bucket.remaining.toFixed(2)) + "%";
   const label = bucket.window === "5h" ? "5 小时" : "周额度";
   return (
-    <div className="quotaWindow">
+    <div className={low ? "quotaWindow low" : "quotaWindow"}>
       <div className="quotaLine">
         <span>{label}</span>
         {bucket.resetsAt && <span className="quotaReset">{resetFormat.format(bucket.resetsAt)} 重置</span>}
-        <strong>余 {amount}</strong>
+        <strong>{low && <small>额度低 · </small>}余 {amount}</strong>
       </div>
       <progress value={bucket.remaining} max={100} aria-label={bucket.group + " " + label + "剩余"} />
     </div>
@@ -37,7 +40,7 @@ function WindowRow({ bucket }: { bucket: QuotaWindow }) {
 function Wallet({ label, entry, offline }: { label: string; entry: QuotaEntry; offline: boolean }) {
   const value = entry.value;
   return (
-    <div className="quotaWallet">
+    <div className="quotaWallet" data-stale={offline || entry.stale}>
       <div className="quotaLine"><span>{label}</span><Freshness entry={entry} offline={offline} /></div>
       {value && "balance" in value && <div className="quotaLine">
         <strong>¥{Number(value.balance).toFixed(2)}</strong>
@@ -54,19 +57,19 @@ export function QuotaCards({ entries, offline = false }: { entries: QuotaSnapsho
       {[codex, agy].map((entry) => {
         const windows = entry.value && "windows" in entry.value ? entry.value.windows : [];
         return (
-          <section key={entry.source} className="quotaCard">
+          <section key={entry.source} className="quotaCard" data-stale={offline || entry.stale}>
             <div className="quotaLine"><h3>{entry === codex ? "Codex" : "Antigravity"}</h3>
               <Freshness entry={entry} offline={offline} /></div>
             {Array.from(new Set(windows.map((item) => item.group))).map((group) => (
               <div key={group} className="quotaGroup">
                 {group !== "Codex" && <h4>{group}</h4>}
-                {windows.filter((w) => w.group === group).map((w) => <WindowRow key={w.window} bucket={w} />)}
+                {windows.filter((w) => w.group === group).map((w) => <WindowRow key={w.window} bucket={w} stale={offline || entry.stale} />)}
               </div>
             ))}
           </section>
         );
       })}
-      <section className="quotaCard">
+      <section className="quotaCard" data-stale={offline || tencent.stale}>
         <div className="quotaLine"><h3>腾讯积分</h3><Freshness entry={tencent} offline={offline} /></div>
         {tencent.value && "balance" in tencent.value && <strong className="quotaNumber">
           {Number(tencent.value.balance).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 积分

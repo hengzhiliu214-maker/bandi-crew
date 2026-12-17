@@ -162,3 +162,31 @@ test("GUI login home and Orbit storage are independent", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("quota meters show remaining percent only for measured windows; warn at 20% or below", async () => {
+  const rows = await new QuotaCache(read).snapshot();
+  const entry = rows.find((item) => item.source === "codex")!;
+  for (const remaining of [0, 0.001, 20, 20.01, 100]) {
+    entry.value = { windows: [{ group: "Codex", window: "weekly", remaining }] };
+    const html = render(rows);
+    assert.equal(html.match(/<progress /g)?.length, 5);
+    assert.equal(html.includes("额度低"), remaining <= 20);
+    assert.ok(html.includes(`<progress value="${remaining}" max="100"`));
+    if (remaining === 0.001) assert.match(html, /&lt;0.01%/);
+  }
+});
+
+test("cached low values retain their timestamp without presenting a current low alert", async () => {
+  const rows = await new QuotaCache(read).snapshot();
+  const entry = rows.find((item) => item.source === "codex")!;
+  entry.value = { windows: [{ group: "Codex", window: "weekly", remaining: 9 }] };
+  for (const offline of [true, false]) {
+    entry.stale = !offline;
+    entry.status = offline ? "ok" : "error";
+    const html = render(rows, offline);
+    assert.match(html, /陈旧 · (刷新失败|查询失败)/);
+    assert.ok(html.includes(new Date(entry.observedAt!).toISOString()));
+    assert.match(html, /余 9%/);
+    assert.doesNotMatch(html, /额度低/);
+  }
+});
