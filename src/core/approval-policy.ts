@@ -11,13 +11,12 @@ type Scope = {
   accepts: (path: string, operation: "read" | "write" | "list") => boolean;
 };
 
-const credential = /password|passwd|credential|secret|token|api[_-]?key|private[_ -]?key|authorization|bearer\s|id_(rsa|ed25519|dsa|ecdsa)|keychain|(?:^|[./_-])(?:auth|keys?|cert|env|cookie[s]?|oauth|vault|netrc|kubeconfig)(?:[./_-]|$)|\.pem\b|\.p12\b|\.key\b|\.jks\b|sk-[\w-]{12}|gh[pousr]_|AKIA[A-Z0-9]{16}|密码|密钥|凭据/i;
+const credential = /password|passwd|credential|secret|token|api[_-]?key|private[_ -]?key|authorization|bearer\s|id_(rsa|ed25519|dsa|ecdsa)|keychain|(?:^|[./_-])(?:auth|keys?|cert|env|cookie[s]?|oauth|vault|netrc|kubeconfig)(?:[./_-]|$)|\.(?:pem|p12|key|jks|pfx|kdbx|ppk|ovpn|tfstate|tfvars)\b|privkey|dotenv|envlocal|sk-[\w-]{12}|gh[pousr]_|AKIA[A-Z0-9]{16}|密码|密钥|凭据/i;
 const conflictingAction = /\b(?:rm|unlink|remove|delete|upload|curl|wget|install|push|deploy|sudo|publish)\b|https?:\/\/|删除|移除|上传|推送|部署|安装/i;
 const protectedPath = /(?:^|\/)(?:\.|Library(?:\/|$)|node_modules(?:\/|$)|(?:prod(?:uction)?|deploy|config|settings|infra|terraform|nginx|kubeconfig|dockerfile|compose|launchagents|launchdaemons|package(?:-lock)?\.json|makefile|scripts|hooks)(?:[._/-]|$))|[._-](?:prod(?:uction)?|config)(?:[._/-]|$)/i;
 
-/** Structured tools and direct checks stay confined to the server-selected cwd. */
-export function workspaceScope(cwd: string): Scope {
-  const accepts: Scope["accepts"] = (path, operation) => {
+function localScopeAccepts(cwd: string): Scope["accepts"] {
+  return (path, operation) => {
     try {
       if (!isAbsolute(cwd) || credential.test(cwd) || /(^|\/)\./.test(cwd)
         || !path || path !== path.trim() || /[\\:\x00-\x1f~*?<>|]/.test(path)
@@ -49,13 +48,17 @@ export function workspaceScope(cwd: string): Scope {
       return false;
     }
   };
+}
+
+/** Structured tools and direct checks stay confined to the server-selected cwd. */
+export function workspaceScope(cwd: string): Scope {
+  const accepts = localScopeAccepts(cwd);
   return { accepts, shellReads: shellReadScope(cwd, accepts) };
 }
 
 // Never run Git or follow a caller-provided gitdir. Check both fixed, bounded
 // registration records; a directory name or a copied .git file alone is not proof.
-function knownProject(home: string, name: string): boolean {
-  if (["orbit-repo", "orbit-bandi-install-20261217", "bandi-crew-20261217"].includes(name)) return true;
+function registeredWorktree(home: string, name: string): boolean {
   if (!/^orbit-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return false;
   const marker = join(home, name, ".git");
   const admin = join(home, "orbit-repo", ".git", "worktrees", name);
@@ -67,10 +70,35 @@ function knownProject(home: string, name: string): boolean {
   return matches(join(admin, "gitdir"), marker) && matches(marker, "gitdir: " + admin);
 }
 
+// Project family: the main checkout, its dated companion directories and
+// bidirectionally registered worktrees. No individual date is hard-coded.
+function knownProject(home: string, name: string): boolean {
+  if (name === "orbit-repo") return true;
+  if (/^(?:bandi-crew|orbit-bandi-install)(?:-\d{8})?$/.test(name)) return true;
+  return registeredWorktree(home, name);
+}
+
+function inProjectFamily(cwd: string, local: Scope["accepts"]): boolean {
+  try {
+    if (!local(".", "list")) return false;
+    const home = homedir();
+    if (!isAbsolute(home) || home === "/" || realpathSync(home) !== home) return false;
+    const real = realpathSync(cwd);
+    if (!real.startsWith(home + "/")) return false;
+    const name = real.slice(home.length + 1).split("/")[0];
+    if (!knownProject(home, name)) return false;
+    const root = join(home, name);
+    return realpathSync(root) === root && localScopeAccepts(root)(".", "list");
+  } catch {
+    return false;
+  }
+}
+
 // This view is used only by the POSIX read grammar, never by structured tools,
 // tests or compilers. Keep the original spelling until accepts has checked ".."
 // and every component. A leading cd pins subsequent operands to that subtree.
 function shellReadScope(cwd: string, local: Scope["accepts"]): Scope {
+  const crossProject = inProjectFamily(cwd, local);
   function checked(path: string, op: "read" | "list"): string | undefined {
     try {
       if (!path.startsWith("~/") && !isAbsolute(path)) return local(path, op) ? resolve(cwd, path) : undefined;
@@ -78,11 +106,11 @@ function shellReadScope(cwd: string, local: Scope["accepts"]): Scope {
       if (!isAbsolute(home) || home === "/") return;
       const absolute = path.startsWith("~/") ? home + path.slice(1) : path;
       if (local(absolute, op)) return absolute;
-      if (!absolute.startsWith(home + "/")) return;
+      if (!crossProject || !absolute.startsWith(home + "/")) return;
       const name = absolute.slice(home.length + 1).split("/")[0];
       if (!knownProject(home, name)) return;
       const root = join(home, name);
-      if (realpathSync(root) !== root || !workspaceScope(root).accepts(absolute, op)) return;
+      if (realpathSync(root) !== root || !localScopeAccepts(root)(absolute, op)) return;
       return absolute;
     } catch {
       return;
