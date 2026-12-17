@@ -101,57 +101,6 @@ When config is saved or reset, the server calls `refreshEnabledAgents()` which:
 
 This ensures routing and run dispatch use the current agent configuration. A 409 response is returned if any agent is currently running.
 
-### Model catalog
-
-Edit [config/model-catalog.json](../config/model-catalog.json), not the generated
-TypeScript or YAML. The catalog declares overrides, not live availability.
-It contains no credentials, account snapshots or workspace preferences.
-Runtime discovery still uses ACP. The generated policy supplies the rejection
-lists, messages, dsh factory pair and quota labels. Quota collector keys and
-order are checked against the existing collector contract.
-
-From the repository root (Node with project dev dependencies):
-
-```sh
-node --import tsx tools/model-catalog/gen.ts --check --orbit-only
-node --import tsx tools/model-catalog/gen.ts --diff
-node --import tsx tools/model-catalog/gen.ts --apply --plan <planId>
-node --import tsx tools/model-catalog/gen.ts --check
-```
-
-Append `--orbit-only` to each command to omit both local profiles. Without
-it, both must exist. Review the plan before applying: it binds the source,
-paths, modes and full before/after hashes. Only a reviewed, conflict-free
-source can be applied. Exit codes: 0 synchronized, 1 drift, 2 invalid
-input/policy/plan, 3 filesystem error, 4 incomplete recovery.
-
-- Retire by exact normalized ID in `retiredPolicy.ids`; keep an explicit
-  `retired: true` row without capabilities or display name for each managed
-  occurrence. Never remove a live row by omission. Both profiles take the same
-  active WorkBuddy subset. Unknown entries, duplicate keys, ambiguous anchors
-  and inconsistent retirement flags stop generation. Neither preferences nor
-  history are migrated.
-- The initial reviewed plan adds boundaries inside the existing block-style
-  `llm-workbuddy.config.providers.workbuddy-cn.models` sequence. Subsequent
-  model updates replace only that block. Its v1 hash covers the canonical
-  catalog excluding the sibling provider setting `workbuddyCnAuth`; the TS
-  header and apply plan still bind the entire source. With `token` auth, the
-  same plan removes only the exact legacy `apiKeyEnv: WORKBUDDY_API_KEY`
-  line in that provider. Custom references stop generation. This lets model
-  discovery without a session ID use the active login. Desktop `openai-codex` is audit-only:
-  retired matches are reported individually, never written or counted as a
-  shared Codex balance. These diagnostics do not block WorkBuddy synchronization.
-- Apply on the local POSIX host with the profiles idle. Originals and a hash
-  manifest go under `~/bandi-crew-20261217/model-adapter/backups/`. Renames are
-  atomic per file, not across files. A failed verification restores written
-  targets in reverse order unless changed concurrently. After an interruption,
-  inspect the manifest and lock before retrying; restore only files still at
-  the recorded after-hash, with their recorded mode. A third hash needs review.
-- Validate with `node --test --import tsx tests/model-catalog.test.ts`.
-  Compare fresh ACP session choices by ordered value, keeping provider pairs
-  and effort suffixes. Check the dsh WorkBuddy subset against both profiles
-  independently: an empty provider can still produce a valid filtered list.
-
 ### Model Selection
 
 Each digital employee can pin a preferred model when its runtime advertises

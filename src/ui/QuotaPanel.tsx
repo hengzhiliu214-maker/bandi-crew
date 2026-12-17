@@ -1,4 +1,4 @@
-import { policy } from "../shared/model-registry.generated.ts";
+import { policy } from "../shared/model-policy.ts";
 import { useEffect, useState } from "react";
 import { quotaSources, type QuotaEntry, type QuotaSnapshot, type QuotaWindow } from "../shared/quotas.ts";
 

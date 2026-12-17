@@ -1,4 +1,4 @@
-import { policy } from "../shared/model-registry.generated.ts";
+import { policy } from "../shared/model-policy.ts";
 import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";

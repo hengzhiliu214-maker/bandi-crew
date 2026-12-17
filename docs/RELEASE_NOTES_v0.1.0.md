@@ -26,7 +26,7 @@ SHAs. Not an official Orbit release; not endorsed by Kevin Forge.
   dangerous actions are blocked for the owner; unknown tools fail closed.
 - Quota dashboard for seat accounts (shared pools shown once, never summed;
   failures keep the last value with its timestamp, never shown as zero).
-- Model catalog / adapter refresh, including the Antigravity seat.
+- Antigravity seat.
 - Graphite UI with seat and status colours.
 
 ## Known limitations
