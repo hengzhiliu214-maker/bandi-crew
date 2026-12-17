@@ -1,16 +1,18 @@
+import { policy } from "../shared/model-registry.generated.ts";
 import { useEffect, useState } from "react";
 import { quotaSources, type QuotaEntry, type QuotaSnapshot, type QuotaWindow } from "../shared/quotas.ts";
 
-const labels = { ok: "", unauthorized: "需登录", unconfigured: "未配置", error: "查询失败" };
+const { quotaCopy: copy, quotaPools: pools } = policy;
+const labels = copy.status;
 const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const resetFormat = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function Freshness({ entry, offline }: { entry: QuotaEntry; offline: boolean }) {
   const stale = entry.stale || offline;
-  const status = offline ? "刷新失败" : labels[entry.status];
+  const status = offline ? copy.offline : labels[entry.status];
   return (
     <span className={stale || status ? "quotaStamp warning" : "quotaStamp"}>
-      {stale && entry.value ? "陈旧 · " : ""}{status}
+      {stale && entry.value ? copy.stalePrefix : ""}{status}
       {entry.observedAt != null && (status ? " · " : "")}
       {entry.observedAt != null && <time dateTime={new Date(entry.observedAt).toISOString()}
         title={new Date(entry.observedAt).toLocaleString("zh-CN")}>{timeFormat.format(entry.observedAt)}</time>}
@@ -24,7 +26,7 @@ function WindowRow({ bucket, stale }: { bucket: QuotaWindow; stale: boolean }) {
   const low = !stale && bucket.remaining <= lowRemainingPercent;
   const amount = bucket.remaining > 0 && bucket.remaining < 0.01
     ? "<0.01%" : Number(bucket.remaining.toFixed(2)) + "%";
-  const label = bucket.window === "5h" ? "5 小时" : "周额度";
+  const label = copy.windows[bucket.window];
   return (
     <div className={low ? "quotaWindow low" : "quotaWindow"}>
       <div className="quotaLine">
@@ -44,7 +46,7 @@ function Wallet({ label, entry, offline }: { label: string; entry: QuotaEntry; o
       <div className="quotaLine"><span>{label}</span><Freshness entry={entry} offline={offline} /></div>
       {value && "balance" in value && <div className="quotaLine">
         <strong>¥{Number(value.balance).toFixed(2)}</strong>
-        {value.bonus !== undefined && <span className="quotaReset">赠金 ¥{Number(value.bonus).toFixed(2)}</span>}
+        {value.bonus !== undefined && <span className="quotaReset">{pools.deepseekAccount.bonusLabel} ¥{Number(value.bonus).toFixed(2)}</span>}
       </div>}
     </div>
   );
@@ -58,7 +60,7 @@ export function QuotaCards({ entries, offline = false }: { entries: QuotaSnapsho
         const windows = entry.value && "windows" in entry.value ? entry.value.windows : [];
         return (
           <section key={entry.source} className="quotaCard" data-seat={entry.source} data-stale={offline || entry.stale}>
-            <div className="quotaLine"><h3>{entry === codex ? "Codex" : "Antigravity"}</h3>
+            <div className="quotaLine"><h3>{entry === codex ? pools.codex.title : pools.antigravity.title}</h3>
               <Freshness entry={entry} offline={offline} /></div>
             {Array.from(new Set(windows.map((item) => item.group))).map((group) => (
               <div key={group} className="quotaGroup">
@@ -70,16 +72,16 @@ export function QuotaCards({ entries, offline = false }: { entries: QuotaSnapsho
         );
       })}
       <section className="quotaCard" data-seat="workbuddy" data-stale={offline || tencent.stale}>
-        <div className="quotaLine"><h3>腾讯积分</h3><Freshness entry={tencent} offline={offline} /></div>
+        <div className="quotaLine"><h3>{pools.tencent.title}</h3><Freshness entry={tencent} offline={offline} /></div>
         {tencent.value && "balance" in tencent.value && <strong className="quotaNumber">
-          {Number(tencent.value.balance).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 积分
+          {Number(tencent.value.balance).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {pools.tencent.unit}
         </strong>}
-        <div className="quotaReset">WorkBuddy · CodeBuddy · dsh 共用</div>
+        <div className="quotaReset">{pools.tencent.subtitle}</div>
       </section>
       <section className="quotaCard" data-seat="dsh">
-        <div className="quotaLine"><h3>DeepSeek</h3><span className="quotaReset">分列，不合计</span></div>
-        <Wallet label="API Key" entry={api} offline={offline} />
-        <Wallet label="登录账号" entry={account} offline={offline} />
+        <div className="quotaLine"><h3>{copy.deepseek.title}</h3><span className="quotaReset">{copy.deepseek.subtitle}</span></div>
+        <Wallet label={pools.deepseekApi.label} entry={api} offline={offline} />
+        <Wallet label={pools.deepseekAccount.label} entry={account} offline={offline} />
       </section>
     </div>
   );

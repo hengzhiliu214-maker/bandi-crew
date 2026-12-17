@@ -1,3 +1,4 @@
+import { policy } from "../shared/model-registry.generated.ts";
 import { readState, dataError } from "./data-safety.ts";
 import { resolveOrbitDataRoot } from "./orbit-data-root.ts";
 import fs from "node:fs";
@@ -34,7 +35,7 @@ export const DEFAULT_AGENT_CONFIGS: AgentConfig[] = [
     name: "DeepSeek-Harness",
     runtime: "dsh",
     systemPrompt: "身份与人设以你自身的系统配置为准，此处不另行设定；按本轮协作规则处理任务并回复。",
-    model: { preferredModelId: "[\"workbuddy-cn\",\"deepseek-v4.1-flash\"]", runtimeKind: "dsh" },
+    model: { preferredModelId: JSON.stringify(policy.dshDefault), runtimeKind: "dsh" },
     enabled: false,
   },
 ];
