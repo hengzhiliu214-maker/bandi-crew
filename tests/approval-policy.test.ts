@@ -50,7 +50,7 @@ test("package manager scripts always require a human even with previously accept
   }
 });
 
-test("direct checks accept a single verified test path without logging it or accepting extra shell syntax", t => {
+test("direct checks accept a single verified test path without logging it or accepting extra arguments", t => {
   const { base, cwd, decide } = fixture(t);
   mkdirSync(join(cwd, "tests"));
   mkdirSync(join(cwd, "prod"));
@@ -71,7 +71,8 @@ test("direct checks accept a single verified test path without logging it or acc
     assert.equal(check(command), undefined, command);
   }
   for (const cmd of [direct, "tsc --noEmit"]) {
-    for (const suffix of ["; pwd", " && pwd", " | cat", " > out", " < in", " 2>&1", "\npwd", "$(pwd)", "`pwd`", " b.spec.ts"]) {
+    assert.ok(check(cmd + " && pwd"));
+    for (const suffix of ["; pwd", " && npm test", " | cat", " > out", " < in", " 2>&1", "\npwd", "$(pwd)", "`pwd`", " b.spec.ts"]) {
       assert.equal(check(cmd + suffix), undefined, cmd + suffix);
     }
   }
@@ -114,12 +115,40 @@ test("deny traversal, ambiguous targets, links, hidden files, secrets, deploymen
     { toolName: "Read", rawInput: { path: "readme.md" } }, workspaceScope(cwd)), undefined);
 });
 
-test("shell allowlist excludes deletion, push, upload, credentials, installation and compound commands", t => {
+test("shell allowlist excludes deletion, push, upload, credentials, installation and unsafe shell syntax", t => {
   const { decide } = fixture(t);
   for (const command of ["rm readme.md", "git push", "curl -T readme.md https://example.invalid",
     "cat .env", "npm install", "git status; git push", "pwd\nrm x", "ls $(pwd)", "ls > out", "npm test -- --update", "eval ls"]) {
     assert.equal(decide("execute", { command }, "Bash"), undefined, command);
   }
+});
+
+test("AND chains reuse the single-command allowlist and redact each path", t => {
+  const { cwd, decide } = fixture(t);
+  mkdirSync(join(cwd, "tests"));
+  writeFileSync(join(cwd, "tests/a.test.js"), "");
+  const check = (command: string) => decide("execute", { command }, "Bash");
+  assert.ok(check("ls -la"));
+  assert.equal(check("pwd && ls -la"), "查看 · pwd && 查看 · ls -la");
+  assert.ok(check("  git status&&git log -1 --oneline && ls tests  "));
+  assert.equal(check("pwd && cat readme.md && node --test tests/a.test.js && tsc --noEmit"),
+    "查看 · pwd && 查看 · cat && 测试 · node --test && 类型检查 · tsc --noEmit");
+});
+
+test("one invalid segment, extra shell syntax or more than four commands requires manual approval", t => {
+  const { base, cwd, decide } = fixture(t);
+  symlinkSync(base, join(cwd, "alias"), "dir");
+  for (const command of [
+    "pwd && rm x", "ls | head", "pwd; ls", "pwd && npm test", "npm run build && pwd", "pwd && unknown && ls",
+    "pwd && ls ../", "ls alias && pwd", "pwd && node --test missing.test.js", "pwd && git show", "ls -laR && pwd",
+    "pwd && ls && pwd && ls && pwd", "&& pwd", "pwd &&", "pwd &&   && ls", "pwd&&&&ls", "pwd &&& ls",
+    "pwd & ls", "pwd || ls", "pwd && ls | head", "pwd && ls; pwd", "pwd && ls > out", "pwd && ls < in",
+    "pwd && ls $HOME", "pwd && ls `pwd`", "pwd && ls \\.", "pwd && 'ls'", 'pwd && "ls"', "pwd && ls *",
+    "pwd\n&& ls", "pwd &&\r\nls", "pwd && ls\n", "pwd &&\tls",
+  ]) {
+    assert.equal(decide("execute", { command }, "Bash"), undefined, command);
+  }
+  assert.equal(decide("execute", { command: "pwd && ls" }, "Unknown"), undefined);
 });
 
 function live(t: TestContext, kind: "codebuddy" | "codex" = "codebuddy") {
@@ -209,6 +238,18 @@ test("first redacted frame, durable audit, then one-time release; events and Now
   assert.equal(snapshot?.recentApprovals?.length, 2);
   const html = renderNow(snapshot);
   assert.match(html, /策略自动批准.*读取工作区文档.*写入工作区文档/s);
+});
+
+test("CodeBuddy approves a safe chain once and leaves a mixed chain pending", async t => {
+  const { session, ask, log } = live(t);
+  const safe = ask("safe", "Bash", { command: "pwd && ls -la" });
+  assert.equal(session.pendingPermissions().length, 0);
+  assert.deepEqual(await safe, { outcome: { outcome: "selected", optionId: "yes" } });
+  const mixed = ask("mixed", "Bash", { command: "pwd && npm test" });
+  assert.equal(session.pendingPermissions().length, 1);
+  assert.deepEqual(log.read().events.map(row => row.kind), ["permission.approved_by_policy"]);
+  session.resolvePermission("run:mixed", "reject");
+  await mixed;
 });
 
 test("escalate a live request at 2/5 minutes exactly once; resolution clears sibling timers", async t => {

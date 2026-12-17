@@ -50,8 +50,23 @@ export function workspaceScope(cwd: string): Scope {
 }
 
 function commandSummary(command: string, scope: Scope): string | undefined {
-  if (!scope.accepts(".", "list") || !/^[a-zA-Z0-9_./ -]+$/.test(command)) return;
-  if (["pwd", "ls", "ls -l", "git status", "git status --short", "git status -sb", "git diff --stat", "git diff --check", "git log -1 --oneline"].includes(command)) {
+  const maxCommands = 4;
+  const parts = command.split("&&", maxCommands + 1);
+  if (parts.length > maxCommands || !scope.accepts(".", "list")) return;
+
+  const summaries: string[] = [];
+  for (const part of parts) {
+    // Check before trimming so a newline or tab cannot disappear at a boundary.
+    if (!/^[a-zA-Z0-9_./ -]+$/.test(part)) return;
+    const summary = singleCommandSummary(parts.length === 1 ? part : part.trim(), scope);
+    if (!summary) return;
+    summaries.push(summary);
+  }
+  return summaries.join(" && ");
+}
+
+function singleCommandSummary(command: string, scope: Scope): string | undefined {
+  if (["pwd", "ls", "ls -l", "ls -la", "git status", "git status --short", "git status -sb", "git diff --stat", "git diff --check", "git log -1 --oneline"].includes(command)) {
     return "查看 · " + command;
   }
   const file = /^(cat|head|tail|ls) ([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(command);
