@@ -3,7 +3,9 @@
 - 基线：生产 `687d6ae`；审计对象：`src/ui/styles.css`、`src/ui/App.tsx`、`src/ui/NowPanel.tsx`、`src/ui/QuotaPanel.tsx`、`src/ui/seat-tone.ts`。
 - 方向（不可改）：石墨暖补色——深墨黑侧栏、纯白正文区、亮橙红主动作、席位识别色、状态色；不回灰纸底、不收成纯黑白。本次改动全部为 CSS（外加 0 处 JSX），未改逻辑、文案、版式结构，未加依赖。
 - **行号一律指修复前基线的行号**（修复后文件有 ±数行位移）。
-- 发现合计 **31**：高 6 / 中 13 / 低 12。已修 16，未修 3（另有低severity 多为记录不动）。
+- 发现合计 **31**：高 6 / 中 13 / 低 12。
+- 标注「已修」的共 16 条，其中 M11 / M12 与 M3 是同一批改动的重复计数，**去重后为 14 条独立改动**；这 14 条里 **11 条有可见效果**、3 条无可见效果（逐条见文末「复核更正」）。
+- 未修：高 1（H6）+ 中 2（M1、M2）；低 12 条仅记录不动（含 2 条未核实）。
 
 ## 高
 
@@ -30,8 +32,8 @@
 | M8 | styles.css:7569-7587 | `.graphTabBtn` 只有基础态与 `.active`，缺 `:hover`；同排的 `.rightPanelTabBtn`（7894）、`.graphToggleBtn`（7112）都有。 | 中 | **已修**：补 `.graphTabBtn:hover`，与 `.rightPanelTabBtn:hover` 同写法 |
 | M9 | styles.css:8367 | `.quotaHeader button`（刷新）无 hover 反馈，只有 `:disabled` 变色。 | 中 | **已修**：补 `:hover:not(:disabled) { text-decoration: underline }`（与 `.agentInstallLink:hover` 同一文本按钮写法，不引入新颜色） |
 | M10 | styles.css:4087 | `.agentStack > span`（可观测页 25px 头像）用 `var(--radius-full)`（=4px）呈圆角方块，与其它圆形头像（TDesign Avatar）不一致。 | 中 | **已修**：改 `border-radius: 50%` |
-| M11 | styles.css:5184-5192 | `.modalFooter button.dangerButton` 硬编码 `#b42318`/`#912018`，与 `--error`（#b52032）不是同一套红。 | 中 | **已修**：改 `var(--error)` + `color-mix` 加深 hover，文字改 `var(--text-inverse)` |
-| M12 | styles.css:3605-3608 | `.rulesRemoveBtn:hover` 硬编码 `#fee2e2`/`#dc2626`，与同类删除按钮 `.removeBtn:hover`（4623-4626，走 `--error-subtle`/`--error`）写法与观感不一致。 | 中 | **已修**：对齐 `.removeBtn:hover` 的 token 写法 |
+| M11 | styles.css:5184-5192 | `.modalFooter button.dangerButton` 硬编码 `#b42318`/`#912018`，与 `--error`（#b52032）不是同一套红。 | 中 | **已修**（与 M3 同一批改动，不另计）：改 `var(--error)` + `color-mix` 加深 hover，文字改 `var(--text-inverse)` |
+| M12 | styles.css:3605-3608 | `.rulesRemoveBtn:hover` 硬编码 `#fee2e2`/`#dc2626`，与同类删除按钮 `.removeBtn:hover`（4623-4626，走 `--error-subtle`/`--error`）写法与观感不一致。 | 中 | **已修**（与 M3 同一批改动，不另计）：对齐 `.removeBtn:hover` 的 token 写法。**已知代价**：`--error-subtle` 实为 `var(--bg-surface)`（白），hover 由「浅红底 + 红字」变为「白底 + 红字」，反馈强度减弱；仓库内没有浅红 token（`--warning-subtle` 是琥珀），按不新增颜色原则保持现状 |
 | M13 | styles.css:3347, 3772-3775, 5871 | 三处焦点环不可见：`.rowRenameForm input:focus` 用 `--accent-border`（= `--border`，与常态边框几乎同色）；`.analysisRange select:focus` 的 `outline: 3px solid var(--accent-subtle)`（= `--bg-hover` 极浅）；`.attachmentControlTrigger:focus-visible` 用 `--accent-border`。键盘焦点基本看不出。 | 中 | **已修**：三处焦点色改 `var(--accent)` |
 
 ## 低
@@ -60,9 +62,43 @@
 ## 验证
 
 - `npm run build`：**未能执行**。工作区没有 `node_modules`，`tsc` / `vite` 均不在 PATH（`sh: tsc: command not found`）。未执行 `npm install`（会拉依赖并跑 `postinstall`，超出本次范围）。
-- 替代检查（已执行，全部通过）：
+- 替代检查（已执行）：
   - `node` 脚本扫描 `src/ui/styles.css`：花括号配平为 0、无负深度；无被截断的声明（4 处多行声明为误报）。
   - 未定义变量复查：本次涉及的 `--subtext` / `--shadow-border` / `--text` / `--text-tertiary` 已全部消除；剩余未定义项 `--border-weak` / `--surface-subtle` / `--preview-width` / `--sidebar-resize-left` 均带 fallback 或由 App 内联写入，不受影响。
-  - `git diff --check`：无空白错误。
+  - `git diff --check`：**上一轮是在改动中途跑的**（当时后续编辑与本审计文件都还没落盘），不能代表最终状态；本轮复核已在最终 diff 上重跑，结果见「复核更正」。
 - 未做截图核验（未启动服务、未用隔离 Chrome），因此 H5 / M5 / M6 / M7 等观感类改动仅经 CSS 层叠推演，未经渲染确认。
 
+## 复核更正（第二轮）
+
+### 计数口径
+
+- 原写「已修 16」是**条目计数**，不是可见效果数：M11、M12 与 M3 是同一批改动（危险按钮、删除规则按钮），属重复计数；去重后 **14 条独立改动**。
+- 14 条里 **11 条有可见效果**，3 条无可见效果：
+
+| 改动 | 可见效果 |
+|------|----------|
+| H1 `--text-tertiary` ×3 | 有：附件 × 按钮恢复灰底（此前白底白字不可见）、附件大小/元信息恢复 muted |
+| H2 `--subtext` ×4 | 部分：仅 `.pillUnknown`（员工管理弹窗）可见；`.statusDot.runtimeMissing` 被侧栏 `--seat` 覆盖、`.agentStatusPill` 在侧栏 `display:none`，无可见效果 |
+| H3 `--text` | 无：失效时退化为继承色（= 侧栏 `--nav-text`），改后显式 `--text-primary`（在 `.sidebarBottom` 作用域同样映射为 `--nav-text`），观感一致 |
+| H4 `--shadow-border` | 无：`.agentStatusPill.runtimeMissing` 在侧栏与 compact 模式均隐藏 |
+| H5 `.sidebar .connection.offline` | 有：离线恢复状态色 |
+| M3 硬编码换 token（13 处） | 部分：行图标按钮色/hover、工作区名 hover、侧栏滚动条 thumb + 新增 hover、危险按钮、删除规则按钮可见；工作区名 `color`（被 `color: inherit` 覆盖）、重命名表单底色（#fff = `--bg-surface`）、附件预览条底色（白底上 `rgba(255,255,255,.35)` ≡ transparent）、`#eef1f5` 选中态（被深色侧栏规则覆盖）无可见效果；行菜单 hover 与重命名输入框边框仅 1–2 个色阶差异 |
+| M4 `.sidebarBottom` 去 `!important` 边距 | 有 |
+| M5 `.agentRunning` 侧栏底色 | 有 |
+| M6 错误态状态点描边提亮 | 有 |
+| M7 右栏头部内边距/分隔线 | 有 |
+| M8 `.graphTabBtn:hover` | 有 |
+| M9 `.quotaHeader button:hover` | 有 |
+| M10 `.agentStack` 头像 50% | 有 |
+| M13 焦点环 ×3 | 有 |
+
+### 本轮复核小修（4 处，均在 `src/ui/styles.css`）
+
+1. **额度页双横线**：上一轮给 `.quotaHeader` 加的 `border-bottom` 与首张 `.quotaCard` 的 `border-top` 紧贴成两条线。新增 `.quotaCards > .quotaCard:first-child { border-top: 0 }`，分隔线只留 `.quotaHeader` 那一条。
+2. **M7 中宽区间（900–1180px）**：该断点里 `.nowPanelMeta { padding-inline: 10px }` 与额度/指令链页签的 16px 不齐，统一为 16px。**同时**把同断点的 `.nowPanelScroll { padding: 10px }` 改为 `10px 16px 18px`——理由：只改 meta 会让「现在看板」页签内部 meta(16) 与内容(10) 重新错位，等于回退上一轮修的内部对齐；保留纵向 10px 的压缩意图，只把横向统一到 16px。
+3. **`black` 字面量**：上一轮新增的 `color-mix(in srgb, var(--error) 80%, black)` 引入硬编码颜色，改为 `color-mix(in srgb, var(--error) 80%, var(--text-primary))`（#121721，效果等价且不新增颜色）。
+4. **`.rulesRemoveBtn:hover`**：`--error-subtle` 实为 `var(--bg-surface)`（白），hover 由浅红底退化为白底红字。仓库内**没有**浅红 token（`--warning-subtle` 是琥珀 `#fff5df`），按「不新增颜色」保持现状，已在 M12 行注明代价。
+
+### `git diff --check` 陈述更正
+
+- 上一轮在审计文件里写「`git diff --check`：无空白错误」，实际那次是在改动中途、且本文件尚未纳入版本控制时跑的，**不构成对最终状态的验证**；本轮已在最终 diff（含本文件）上重跑。
