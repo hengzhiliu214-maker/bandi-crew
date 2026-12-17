@@ -6,6 +6,17 @@
   --nav-sub: #aab5c5;
   --nav-rule: #353b45;
   --nav-hover: #303945;
+  /* Small identity marks share one palette across light and dark surfaces. */
+  --seat-codex: #3868b3;
+  --seat-antigravity: #137982;
+  --seat-claude: #ba5346;
+  --seat-workbuddy: #337b54;
+  --seat-dsh: #786390;
+  --seat-codebuddy: #456f89;
+  --running: #2365b0;
+  --link: #235fa4;
+  --selection: #e8f1ff;
+  --workspace-selection: #f2f7ff;
   --action: #dc3600;
   --action-hover: #be3000;
   --bg-base: #fff;
@@ -37,11 +48,11 @@
   --secondary-subtle: var(--bg-muted);
   --secondary-bg: var(--bg-muted);
   --secondary-border: var(--border);
-  --success: var(--text-secondary);
+  --success: #22724e;
   --success-subtle: var(--bg-muted);
   --success-border: var(--border);
-  --warning: var(--text-primary);
-  --warning-subtle: var(--bg-surface);
+  --warning: #925700;
+  --warning-subtle: #fff5df;
   --warning-border: var(--border);
   --error: #b52032;
   --error-subtle: var(--bg-surface);
@@ -295,7 +306,7 @@ button:active:not(:disabled) {
 }
 
 .agentButton {
-  --agent-color: var(--border);
+  --agent-color: var(--seat, var(--border));
   display: grid;
   grid-template-columns: 10px minmax(0, 1fr);
   grid-template-areas:
@@ -1178,7 +1189,7 @@ button:active:not(:disabled) {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
-.messageMeta span {
+.messageMeta > span:where(:not(.messageAuthorAvatar)) {
   border-radius: var(--radius-full);
   padding: 2px 8px;
   background: var(--bg-muted);
@@ -1887,7 +1898,7 @@ button:active:not(:disabled) {
 }
 
 .markdown a {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: none;
   border-bottom: 1px solid transparent;
   transition: color var(--transition-fast), border-color var(--transition-fast);
@@ -1903,7 +1914,7 @@ button:active:not(:disabled) {
 /* 本地路径入口（issue #143）：虚线下划线区分于外部链接，点击由消息区
    事件委托转发到 /api/local-path/reveal。 */
 .markdown .localPathLink {
-  color: var(--accent);
+  color: var(--seat-antigravity);
   cursor: pointer;
   border-bottom: 1px dashed currentColor;
   overflow-wrap: anywhere;
@@ -2010,7 +2021,7 @@ button:active:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 2px 7px;
-  color: var(--text-primary);
+  color: var(--seat-dsh);
   background: var(--bg-muted);
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -2334,8 +2345,8 @@ button:active:not(:disabled) {
   height: 32px;
   place-items: center;
   border-radius: 50%;
-  color: var(--secondary);
-  background: var(--secondary-bg);
+  color: var(--warning);
+  background: var(--warning-subtle);
 }
 
 .permissionApprovalContent {
@@ -2348,7 +2359,7 @@ button:active:not(:disabled) {
 }
 
 .permissionApprovalContent strong {
-  color: var(--text-primary);
+  color: var(--warning);
   font-size: 14px;
 }
 
@@ -3163,7 +3174,7 @@ button:active:not(:disabled) {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--running);
   margin-left: auto;
   flex-shrink: 0;
   animation: pulse 2s ease-in-out infinite;
@@ -5804,7 +5815,7 @@ button:active:not(:disabled) {
 
 .messageAttachmentFileIcon {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--seat-antigravity);
 }
 
 .messageAttachmentFileName {
@@ -5887,7 +5898,7 @@ button:active:not(:disabled) {
   white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--seat-antigravity);
 }
 
 .attachmentFileChipMeta {
@@ -7295,7 +7306,7 @@ button:active:not(:disabled) {
 }
 
 .graphRootItem.active {
-  background: var(--accent-subtle);
+  background: var(--workspace-selection);
   border-color: var(--accent-border);
   color: var(--accent);
 }
@@ -7379,7 +7390,7 @@ button:active:not(:disabled) {
 }
 
 .graphStatusDot.running {
-  background: var(--accent);
+  background: var(--running);
   animation: graphPulse 1.4s ease-in-out infinite;
 }
 
@@ -7419,8 +7430,9 @@ button:active:not(:disabled) {
   width: 216px;
   box-sizing: border-box;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--text-muted);
-  border-radius: 10px;
+  --mark: var(--seat, var(--text-muted));
+  border-left: 3px solid var(--mark);
+  border-radius: var(--radius-lg);
   background: var(--bg-surface);
   box-shadow: var(--shadow-xs, 0 1px 2px rgba(15, 23, 42, 0.06));
   padding: 8px 10px;
@@ -7428,31 +7440,13 @@ button:active:not(:disabled) {
   cursor: pointer;
 }
 
-.graphNodeCard.root {
-  border-left-color: var(--accent);
-  background: var(--accent-subtle);
-}
-
-.graphNodeCard.status-running {
-  border-left-color: var(--accent);
-}
-
-.graphNodeCard.status-completed {
-  border-left-color: var(--success);
-}
-
-.graphNodeCard.status-failed {
-  border-left-color: var(--error);
-}
-
-.graphNodeCard.status-cancelling {
-  border-left-color: var(--warning);
-}
-
-.graphNodeCard.status-cancelled,
-.graphNodeCard.status-queued {
-  border-left-color: var(--text-muted);
-}
+.graphNodeCard[data-mark="instruction"] { --mark: var(--link); }
+.graphNodeCard[data-mark="conclusion"] { --mark: var(--success); }
+.graphNodeCard[data-mark="tool"] { --mark: var(--seat-dsh); }
+.graphNodeCard[data-mark="approval"] { --mark: var(--warning); }
+.graphNodeCard.status-running .graphNodeMeta span:first-child { color: var(--running); }
+.graphNodeCard.status-completed .graphNodeMeta span:first-child { color: var(--success); }
+.graphNodeCard.status-failed .graphNodeMeta span:first-child { color: var(--error); }
 
 .graphNodeCard.dimmed {
   opacity: 0.55;
@@ -7461,31 +7455,32 @@ button:active:not(:disabled) {
 .graphNodeHead {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  flex-wrap: wrap;
   min-width: 0;
 }
 
 .graphNodeAuthor {
   font-size: 12.5px;
-  color: var(--text-primary);
+  color: var(--seat, var(--text-primary));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.graphRuntimeBadge,
+.graphRuntimeBadge {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .graphOriginBadge {
   font-size: 10.5px;
   line-height: 1.5;
   padding: 0 6px;
   border-radius: var(--radius-sm);
-  background: var(--bg-muted);
-  color: var(--text-muted);
   white-space: nowrap;
   flex: none;
-}
-
-.graphOriginBadge {
   background: var(--bg-muted);
   color: var(--warning);
 }
@@ -7528,6 +7523,9 @@ button:active:not(:disabled) {
 }
 
 .graphNodeMeta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 3px;
   margin-top: 4px;
   font-size: 11px;
   color: var(--text-muted);
@@ -7598,24 +7596,12 @@ button:active:not(:disabled) {
 }
 
 .graphTypeBadge {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1.5;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-muted);
-  color: var(--text-muted);
+  font-weight: 600;
+  color: var(--mark);
   white-space: nowrap;
   flex: none;
-}
-
-.graphTypeBadge.type-instruction {
-  background: var(--accent-subtle);
-  color: var(--accent);
-}
-
-.graphTypeBadge.type-conclusion {
-  background: var(--bg-muted);
-  color: var(--success);
 }
 
 .graphObstacleBadge {
@@ -7643,10 +7629,6 @@ button:active:not(:disabled) {
 
 .graphRetryBtn:hover {
   background: var(--bg-hover);
-}
-
-.graphNodeCard.conclusion {
-  border-left-color: var(--success);
 }
 
 .problemBoard {
@@ -8092,12 +8074,12 @@ button:active:not(:disabled) {
   width: 7px;
   height: 7px;
   border-radius: var(--radius-full);
-  background: var(--accent);
+  background: var(--running);
   flex: none;
 }
 
 .nowStatusDot.tool {
-  background: var(--accent);
+  background: var(--seat-dsh);
   box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 
@@ -8183,7 +8165,7 @@ button:active:not(:disabled) {
 
 .nowPhaseBadge.tone-active {
   background: var(--accent-subtle);
-  color: var(--accent);
+  color: var(--running);
 }
 
 .nowPhaseBadge.tone-tool {
@@ -8385,7 +8367,16 @@ button:active:not(:disabled) {
 .quotaHeader button { color: var(--accent); background: none; border: none; padding: 4px; font-weight: 600; }
 .quotaHeader button:disabled { color: var(--text-muted); }
 .quotaCards { padding: 0 16px 16px; }
-.quotaCard { --meter: var(--text-primary); border-top: 1px solid var(--border); padding: 14px 0; }
+.quotaCard h3::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 8px 3px 0;
+  border-radius: 50%;
+  background: var(--seat);
+}
+.quotaCard { --meter: var(--seat); border-top: 1px solid var(--border); padding: 14px 0; }
 .quotaCard h3, .quotaCard h4 { margin: 0; font-size: 19px; line-height: 1.3; font-weight: 760; }
 .quotaCard h4 { color: var(--text-secondary); font-size: 14px; }
 .quotaLine { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
@@ -8739,6 +8730,13 @@ button:active:not(:disabled) {
   }
 }
 
+[data-seat="codex"] { --seat: var(--seat-codex); }
+[data-seat="antigravity"] { --seat: var(--seat-antigravity); }
+[data-seat="claude-code"] { --seat: var(--seat-claude); }
+[data-seat="workbuddy"] { --seat: var(--seat-workbuddy); }
+[data-seat="dsh"] { --seat: var(--seat-dsh); }
+[data-seat="codebuddy"] { --seat: var(--seat-codebuddy); }
+
 /* Graphite workbench. The tree remains one scrollable list (including menus). */
 body { font-family: var(--font-body); color: var(--text-primary); }
 button:focus-visible, select:focus-visible, summary:focus-visible {
@@ -8795,9 +8793,10 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
   min-height: 46px;
   padding: 0 12px 0 18px;
 }
+.workspaceStack .workspaceTreeRow.active { background: var(--workspace-selection); }
 .workspaceStack .conversationRow.active {
-  box-shadow: inset 3px 0 var(--accent);
-  background: var(--bg-hover);
+  box-shadow: inset 3px 0 var(--seat-codex);
+  background: var(--selection);
   color: var(--text-primary);
 }
 .conversationRow .conversationRowName button { color: inherit; font-size: 14px; }
@@ -8807,7 +8806,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .sidebar .compactAgents .agentButton:hover, .sidebar .compactAgents .agentButton.selected {
   background: var(--nav-hover);
 }
-.sidebar .compactAgents .agentButton.selected { box-shadow: inset 2px 0 var(--nav-text); }
+.sidebar .compactAgents .agentButton.selected { box-shadow: inset 2px 0 var(--seat); }
 .sidebar .agentText strong { color: var(--nav-text); font-size: 14px; }
 .sidebar .agentTextRow { width: 100%; min-width: 0; justify-content: space-between; }
 .sidebar .agentConfigIcon { flex: none; opacity: .8; }
@@ -8816,7 +8815,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .splitNav .agentText strong .runtimeBadge { flex-basis: 100%; max-width: 100%; margin: 0; text-align: left; font-size: 10px; }
 .sidebar .agentRuntimeMissing .agentText { flex-wrap: wrap; }
 .sidebar .agentRuntimeMissing small { display: block; }
-.sidebar .agentRunningLabel { color: var(--nav-text); background: none; }
+.sidebar .agentRunningLabel { padding: 0; color: color-mix(in srgb, var(--running) 40%, white); background: none; }
 .sidebar .sidebarBottom button { color: var(--nav-text); }
 .sidebar .sidebarBottom button:hover, .sidebar .sidebarUtilityBtn.active { background: var(--nav-hover); }
 .sidebar .runtimeBadge, .messageMeta .runtimeBadge {
@@ -8826,18 +8825,30 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
   padding: 0;
   font-weight: 400;
 }
-.sidebar .statusDot { margin: 0; animation: none; box-shadow: none; background: var(--nav-sub); }
-.sidebar .statusDot:is(.running, .starting) { border: 2px solid var(--nav-text); background: transparent; }
-.sidebar .statusDot:is(.error, .stopped) { background: var(--error); }
+.sidebar .statusDot, .sidebar .agentButton.statusHidden::before {
+  align-self: start;
+  margin: 5px 0 0;
+  animation: none;
+  box-shadow: none;
+  background: var(--seat);
+}
+.sidebar .agentButton.statusHidden { grid-template-columns: 10px minmax(0, 1fr); grid-template-areas: "dot text"; }
+.sidebar .agentButton.statusHidden::before { content: ""; grid-area: dot; width: 9px; height: 9px; border-radius: 50%; }
+.sidebar .statusDot:is(.running, .starting) { outline: 1px solid var(--nav-sub); outline-offset: 2px; }
+.sidebar .statusDot:is(.error, .stopped) { outline: 2px solid var(--error); outline-offset: 1px; border-radius: 2px; }
 
 /* Reading pane and tools share a baseline. */
 .conversation { container-type: inline-size; }
 .conversationHeader, .rightPanelHeader { min-height: 60px; padding: 8px 20px; gap: 8px; border-bottom: 1px solid var(--border); }
 .conversationHeader { align-items: center; }
-.headerMeta { padding: 0; border: 0; background: transparent; font-size: 12px; }
+.headerMeta { padding: 0; border: 0; background: transparent; font-size: 12px; font-weight: 400; }
 .conversationHeaderLeft, .conversationHeaderRight { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .conversationHeader h1 { display: block; font-weight: 680; letter-spacing: 0; font-size: 18px; }
-.conversationHeader .t-avatar, .messageMeta .messageAuthorAvatar { filter: grayscale(1); }
+.conversationHeader .t-avatar[data-seat], .messageMeta .messageAuthorAvatar {
+  background-color: var(--seat);
+  color: var(--text-inverse);
+  font-weight: 650;
+}
 .rightPanelTabs, .graphToggleBtn, .rightPanelTabBtn, .graphTabBtn {
   background: transparent;
   border: 0;
@@ -8876,6 +8887,9 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
   padding: 0;
 }
 .messageMeta .statusPill.error { color: var(--error); }
+.messageMeta .statusPill.done { color: var(--success); }
+.messageMeta .statusPill.running, .messageMeta .durationRunning { color: var(--running); }
+.messageMeta .statusPill.queued { color: var(--text-muted); }
 .emptyState { margin: auto; padding: 20px 10px; border: none; }
 .emptyOrbital { display: none; }
 .emptySteps li, .emptySteps li:hover { background: transparent; border: 0; }
@@ -8933,7 +8947,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .permissionApprovalStack, .elicitationStack { background: var(--bg-surface); padding: 10px 18px; }
 .permissionApproval, .elicitationPanel, .supervisionBanner {
   border: 0;
-  border-left: 2px solid var(--text-primary);
+  border-left: 2px solid var(--warning);
   border-radius: 0;
   background: var(--bg-surface);
   box-shadow: none;
@@ -8944,7 +8958,10 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 /* Flat inspection rows; retain status words even without color. */
 .nowPanel .graphRefreshBtn, .nowPanel .nowLocateBtn { border-radius: var(--radius-sm); background: transparent; }
 .nowPanel .nowBoundaryNote { font-size: 12px; border: 0; background: transparent; padding: 2px 0; }
-.nowPanel .nowUnknownNote { color: var(--text-secondary); }
+.nowPanel .unknownNote, .nowPanel .nowOutcomeBadge.tone-muted, .nowPanel .nowPhaseBadge.tone-muted { color: var(--text-muted); }
+.nowPanel .nowSeatName { max-width: 164px; color: var(--seat, var(--text-primary)); }
+.nowPanel .nowToolBadge.active, .nowPanel .nowPhaseBadge.tone-tool { color: var(--seat-dsh); }
+.nowPanel .nowLocateBtn { color: var(--link); }
 .nowPanelScroll { padding: 0 16px 18px; gap: 0; }
 .nowSection { margin-top: 18px; }
 .nowSectionHead { flex-wrap: wrap; }

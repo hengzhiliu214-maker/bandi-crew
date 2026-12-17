@@ -20,6 +20,7 @@ import { createConversationForUpload } from "./attachment-upload-conversation.ts
 import { translateDeleteFailure, parseDeleteErrorMessage } from "./delete-flow.ts";
 import { appendTransientProcessActivity, collapseToolExecutions, type ProcessToolActivity, type ProcessToolExecution } from "../shared/process-activity.ts";
 import { WorkAnalysisPanel } from "./WorkAnalysisPanel.tsx";
+import { seatTone } from "./seat-tone.ts";
 import { GraphPanel } from "./GraphPanel.tsx";
 import { QuotaPanel } from "./QuotaPanel.tsx";
 import { NowPanel } from "./NowPanel.tsx";
@@ -2362,8 +2363,8 @@ export function App() {
               额度
             </button>
             {sessionDataIssue ? <span className="sessionDataMark" title="会话状态数据存在未知区间或统计已降级，详见指令链面板的『会话状态』页签">会话数据含未知区间</span> : null}
-            <Avatar.Group size="28px" max={4}>
-              {state.agents.map((agent) => <Avatar key={agent.id} style={{ backgroundColor: agentColor(agent.id) }}>{agent.label.slice(0, 1)}</Avatar>)}
+            <Avatar.Group size="28px" max={5}>
+              {state.agents.map((agent) => <Avatar key={agent.id} data-seat={seatTone(agent.id, agent.runtime)} aria-label={agent.label}>{agent.label.slice(0, 1)}</Avatar>)}
             </Avatar.Group>
             <span className="headerMeta">{state.agents.length} 人在线</span>
             <Button variant="text" shape="square" icon={<MoreIcon />} aria-label="更多操作" />
@@ -2809,6 +2810,8 @@ export function App() {
               workspaceId={state.workspace.id}
               conversationId={state.conversation.id}
               liveSignature={graphLiveSignature}
+              messagesById={messagesById}
+              pendingPermissions={state.pendingPermissions}
               onSessionsIssueChange={setSessionDataIssue}
               overlay={graphOverlay}
               embedded
@@ -3301,6 +3304,7 @@ function AgentButton(props: { agent: AgentState; selected: boolean; showLiveStat
   const meta = runtimeMeta(props.agent.runtime);
   return (
     <button
+      data-seat={seatTone(props.agent.id, props.agent.runtime)}
       className={`agentButton ${props.selected && !isRunning ? "selected" : ""} ${isRunning ? "agentRunning" : ""} ${isRuntimeMissing ? "agentRuntimeMissing" : ""} ${showStatus ? "" : "statusHidden"}`}
       onClick={props.onClick}
       type="button"
@@ -3402,7 +3406,7 @@ function MessageRowBase({
           <Avatar
             className="messageAuthorAvatar"
             size="24px"
-            style={{ backgroundColor: agentColor(message.agentId ?? agent?.id ?? "agent") }}
+            data-seat={seatTone(message.agentId ?? agent?.id ?? "agent", agent?.runtime)}
             aria-label={`${author}头像`}
           >
             {author.slice(0, 1)}
@@ -5420,14 +5424,6 @@ function connectionLabel(state: "connecting" | "live" | "offline"): string {
     return "离线";
   }
   return "连接中";
-}
-
-function agentColor(id: string): string {
-  const colors = ["#0052d9", "#00a870", "#ed7b2f", "#8e56dd", "#d54941", "#6b7785"];
-  if (id === "supervisor") return "#0f766e";
-  let hash = 0;
-  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return colors[hash % colors.length];
 }
 
 const SIDEBAR_MIN_WIDTH = 280;

@@ -29,6 +29,7 @@ import {
   type NowRow,
   type NowSnapshot,
 } from "./now-panel-model.ts";
+import { seatTone } from "./seat-tone.ts";
 import { NOW_POLL_INTERVAL_MS, NowFetchGeneration, NowPoller } from "./now-panel-poller.ts";
 
 export type NowPanelProps = {
@@ -40,7 +41,11 @@ export type NowPanelProps = {
   onOpenConversation: (workspaceId: string, conversationId: string) => void;
 };
 
+type SeatTones = Record<string, Record<string, string>>;
+type PanelLookup = NowContextLookup & { tones?: SeatTones };
+
 type CachedMetadata = {
+  tones: SeatTones;
   workspacesById: Record<string, string>;
   conversationsByWorkspace: Record<string, Record<string, string>>;
   agentsByWorkspace: Record<string, Record<string, string>>;
@@ -54,7 +59,7 @@ export type NowPanelContentProps = {
   refreshing: boolean;
   error: string | null;
   refreshError: string | null;
-  lookup: NowContextLookup;
+  lookup: PanelLookup;
   onManualRefresh: () => void;
   onOpenConversation: (workspaceId: string, conversationId: string) => void;
   /** 连续失败次数；>0 时暂停本地秒数并显示失败/过期状态。 */
@@ -393,7 +398,7 @@ function NowRunningRowCard(props: {
   nowMs: number;
   live: boolean;
   stuckThresholdText: string;
-  lookup: NowContextLookup;
+  lookup: PanelLookup;
   onOpenConversation: (workspaceId: string, conversationId: string) => void;
 }) {
   const { row, receivedAtMs, nowMs, live, stuckThresholdText, lookup } = props;
@@ -417,7 +422,7 @@ function NowRunningRowCard(props: {
           className={`nowStatusDot${row.stuck ? " stuck" : executingTool ? " tool" : ` tone-${phaseBadge.tone}`}`}
           aria-hidden="true"
         />
-        <strong className="nowSeatName" title={seatLabel}>{seatLabel}</strong>
+        <strong className="nowSeatName" data-seat={lookup.tones?.[row.workspaceId]?.[row.agentId]} title={seatLabel}>{seatLabel}</strong>
         <span className="nowWorkspaceTag" title={`工作区：${workspaceLabel}`}>{workspaceLabel}</span>
         <div className="nowBadgeGroup">
           {row.stuck ? (
@@ -513,7 +518,7 @@ function NowRunningRowCard(props: {
 
 function NowUnknownRowCard(props: {
   row: NowRow;
-  lookup: NowContextLookup;
+  lookup: PanelLookup;
   onOpenConversation: (workspaceId: string, conversationId: string) => void;
 }) {
   const { row, lookup } = props;
@@ -525,7 +530,7 @@ function NowUnknownRowCard(props: {
     <article className="nowCard abnormal tone-muted unknownCard">
       <div className="nowCardHead">
         <span className="nowStatusDot abnormal-muted" aria-hidden="true" />
-        <strong className="nowSeatName" title={seatLabel}>{seatLabel}</strong>
+        <strong className="nowSeatName" data-seat={lookup.tones?.[row.workspaceId]?.[row.agentId]} title={seatLabel}>{seatLabel}</strong>
         <span className="nowWorkspaceTag" title={`工作区：${workspaceLabel}`}>{workspaceLabel}</span>
         <div className="nowBadgeGroup">
           <span className="nowOutcomeBadge tone-muted">重启待核</span>
@@ -570,7 +575,7 @@ function NowUnknownRowCard(props: {
 
 function NowAbnormalRowCard(props: {
   row: NowRow;
-  lookup: NowContextLookup;
+  lookup: PanelLookup;
   onOpenConversation: (workspaceId: string, conversationId: string) => void;
 }) {
   const { row, lookup } = props;
@@ -586,7 +591,7 @@ function NowAbnormalRowCard(props: {
     <article className={`nowCard abnormal tone-${outcomeBadge.tone}`}>
       <div className="nowCardHead">
         <span className={`nowStatusDot abnormal-${outcomeBadge.tone}`} aria-hidden="true" />
-        <strong className="nowSeatName" title={seatLabel}>{seatLabel}</strong>
+        <strong className="nowSeatName" data-seat={lookup.tones?.[row.workspaceId]?.[row.agentId]} title={seatLabel}>{seatLabel}</strong>
         <span className="nowWorkspaceTag" title={`工作区：${workspaceLabel}`}>{workspaceLabel}</span>
         <div className="nowBadgeGroup">
           <span className={`nowOutcomeBadge tone-${outcomeBadge.tone}`}>{outcomeBadge.label}</span>
@@ -717,6 +722,7 @@ function NowPanelView(props: NowPanelProps) {
     workspacesById: {},
     conversationsByWorkspace: {},
     agentsByWorkspace: {},
+    tones: {},
   });
 
   const snapshotRef = useRef<NowSnapshot | null>(null);
@@ -842,7 +848,7 @@ function NowPanelView(props: NowPanelProps) {
     };
   }, [snapshot]);
 
-  const lookup = useMemo<NowContextLookup>(() => {
+  const lookup = useMemo<PanelLookup>(() => {
     const workspacesById: Record<string, string> = { ...extraMeta.workspacesById };
     for (const workspace of props.workspaces) {
       if (workspace.id && workspace.name) workspacesById[workspace.id] = workspace.name;
@@ -860,13 +866,16 @@ function NowPanelView(props: NowPanelProps) {
       conversationsByWorkspace[workspaceId] = target;
     }
 
+    const tones = { ...extraMeta.tones };
     const agentsByWorkspace: Record<string, Record<string, string>> = {};
     for (const [workspaceId, agentMap] of Object.entries(extraMeta.agentsByWorkspace)) {
       agentsByWorkspace[workspaceId] = { ...agentMap };
     }
     if (props.currentWorkspaceId) {
       const currentMap = agentsByWorkspace[props.currentWorkspaceId] ?? {};
+      tones[props.currentWorkspaceId] = { ...tones[props.currentWorkspaceId] };
       for (const agent of props.currentWorkspaceAgents) {
+        tones[props.currentWorkspaceId][agent.id] = seatTone(agent.id, agent.runtime);
         if (agent.id && agent.label) currentMap[agent.id] = agent.label;
       }
       agentsByWorkspace[props.currentWorkspaceId] = currentMap;
@@ -876,6 +885,7 @@ function NowPanelView(props: NowPanelProps) {
       workspacesById,
       conversationsByWorkspace,
       agentsByWorkspace,
+      tones,
       taskSummaryByRunId: { ...props.currentTaskSummaries },
     };
   }, [
@@ -956,6 +966,10 @@ function NowPanelView(props: NowPanelProps) {
             return {
               ...previous,
               agentsByWorkspace: { ...previous.agentsByWorkspace, [workspaceId]: nextMap },
+              tones: {
+                ...previous.tones,
+                [workspaceId]: Object.fromEntries(list.filter((a) => a?.id).map((a) => [a.id, seatTone(a.id, a.runtime)])),
+              },
             };
           });
         })

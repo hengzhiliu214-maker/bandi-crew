@@ -57,7 +57,7 @@ export function QuotaCards({ entries, offline = false }: { entries: QuotaSnapsho
       {[codex, agy].map((entry) => {
         const windows = entry.value && "windows" in entry.value ? entry.value.windows : [];
         return (
-          <section key={entry.source} className="quotaCard" data-stale={offline || entry.stale}>
+          <section key={entry.source} className="quotaCard" data-seat={entry.source} data-stale={offline || entry.stale}>
             <div className="quotaLine"><h3>{entry === codex ? "Codex" : "Antigravity"}</h3>
               <Freshness entry={entry} offline={offline} /></div>
             {Array.from(new Set(windows.map((item) => item.group))).map((group) => (
@@ -69,14 +69,14 @@ export function QuotaCards({ entries, offline = false }: { entries: QuotaSnapsho
           </section>
         );
       })}
-      <section className="quotaCard" data-stale={offline || tencent.stale}>
+      <section className="quotaCard" data-seat="workbuddy" data-stale={offline || tencent.stale}>
         <div className="quotaLine"><h3>腾讯积分</h3><Freshness entry={tencent} offline={offline} /></div>
         {tencent.value && "balance" in tencent.value && <strong className="quotaNumber">
           {Number(tencent.value.balance).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 积分
         </strong>}
         <div className="quotaReset">WorkBuddy · CodeBuddy · dsh 共用</div>
       </section>
-      <section className="quotaCard">
+      <section className="quotaCard" data-seat="dsh">
         <div className="quotaLine"><h3>DeepSeek</h3><span className="quotaReset">分列，不合计</span></div>
         <Wallet label="API Key" entry={api} offline={offline} />
         <Wallet label="登录账号" entry={account} offline={offline} />

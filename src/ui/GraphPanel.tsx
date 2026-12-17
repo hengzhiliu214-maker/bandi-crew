@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { seatTone } from "./seat-tone.ts";
 import { GraphFetchGeneration, GraphRefreshScheduler, type GraphRefreshReason } from "./graph-refresh-scheduler.ts";
 import {
   loadGraphSelection,
@@ -26,6 +27,8 @@ import * as dagre from "@dagrejs/dagre";
 // 会让以 node:test 直接加载 App.tsx 的前端测试报 ERR_UNKNOWN_FILE_EXTENSION。
 
 import type {
+  ChatMessage,
+  PendingPermission,
   ConversationAgentSessions,
   ConversationGraph,
   ConversationGraphCheckpoints,
@@ -49,7 +52,10 @@ const STATUS_LABELS: Record<ConversationGraphNodeStatus, string> = {
   cancelled: "已取消",
 };
 
-const NODE_TYPE_LABELS: Record<ConversationGraphNodeType, string> = {
+type NodeMark = ConversationGraphNodeType | "tool" | "approval";
+const NODE_TYPE_LABELS: Record<NodeMark, string> = {
+  tool: "工具",
+  approval: "待审批",
   instruction: "指令",
   execution: "执行",
   conclusion: "结论",
@@ -86,18 +92,36 @@ type GraphNodeData = {
 
 type FlowNode = Node<GraphNodeData, "graphNode">;
 
+// Local evidence decorates execution cards without changing the graph or its fetch signature.
+type GraphEvidence = {
+  messagesById: ReadonlyMap<string, ChatMessage>;
+  pendingPermissions: readonly PendingPermission[];
+};
+const EvidenceContext = createContext<GraphEvidence | null>(null);
+
+function nodeMark(node: ConversationGraphNode, evidence: GraphEvidence | null): NodeMark {
+  if (!evidence || node.nodeType !== "execution") return node.nodeType;
+  if (node.runId && evidence.pendingPermissions.some((p) =>
+    p.runId === node.runId && p.agentId === node.agentId)) return "approval";
+  const message = evidence.messagesById.get(node.messageId);
+  if (message?.activity?.some((event) => event.type.startsWith("tool.")) ||
+      message?.processTimeline?.some((entry) => entry.type === "tools" && entry.count > 0)) return "tool";
+  return node.nodeType;
+}
+
 function GraphNodeCard({ data }: NodeProps<FlowNode>) {
   const node = data.graphNode;
+  const mark = nodeMark(node, useContext(EvidenceContext));
   const isRoot = node.kind === "root";
   const author = isRoot ? "你" : node.agentLabel ?? node.agentId ?? "数字员工";
   return (
-    <div className={`graphNodeCard ${node.kind} ${node.status ? `status-${node.status}` : ""}${node.dimmed ? " dimmed" : ""}`}>
+    <div data-mark={mark} data-seat={node.agentId ? seatTone(node.agentId, node.runtime) : undefined}
+      className={`graphNodeCard ${node.kind} ${node.status ? `status-${node.status}` : ""}${node.dimmed ? " dimmed" : ""}`}>
       <Handle type="target" position={Position.Top} className="graphHandle" />
       <div className="graphNodeHead">
         <span className={`graphStatusDot ${node.status ?? "root"}`} aria-hidden="true" />
         <strong className="graphNodeAuthor">{author}</strong>
-        <span className={`graphTypeBadge type-${node.nodeType}`}>{NODE_TYPE_LABELS[node.nodeType]}</span>
-        {node.runtime ? <span className="graphRuntimeBadge">{node.runtime}</span> : null}
+        <span className="graphTypeBadge" title={NODE_TYPE_LABELS[node.nodeType]}>{NODE_TYPE_LABELS[mark]}</span>
         {node.origin === "supervisor" && !isRoot ? <span className="graphOriginBadge">监工派发</span> : null}
         {node.obstacleCount > 0 ? <span className="graphObstacleBadge">阻碍 ×{node.obstacleCount}</span> : null}
         {data.hasChildren ? (
@@ -134,6 +158,7 @@ function GraphNodeCard({ data }: NodeProps<FlowNode>) {
         {node.status ? <span>{STATUS_LABELS[node.status]}</span> : <span>任务</span>}
         {node.routeDepth ? <span> · 第 {node.routeDepth} 层</span> : null}
         <span> · {formatTime(node.completedAt ?? node.startedAt ?? node.createdAt)}</span>
+        {node.runtime ? <span className="graphRuntimeBadge">{node.runtime}</span> : null}
       </div>
       <Handle type="source" position={Position.Bottom} className="graphHandle" />
     </div>
@@ -336,7 +361,7 @@ function GraphCanvas(props: {
       minZoom={0.2}
       maxZoom={1.6}
     >
-      <Background gap={18} size={1} />
+      <Background gap={20} size={1} color="var(--border)" />
       <Controls showInteractive={false} />
     </ReactFlow>
   );
@@ -778,7 +803,7 @@ function CheckpointSection(props: {
   </section>;
 }
 
-function GraphPanelView(props: {
+function GraphPanelView(props: GraphEvidence & {
   workspaceId: string;
   conversationId: string;
   /** 会话消息签名：变化即（防抖后）重拉导图数据，跟随实时执行。 */
@@ -790,6 +815,10 @@ function GraphPanelView(props: {
   onClose: () => void;
   onSessionsIssueChange?: (issue: boolean) => void;
 }) {
+  const evidence = useMemo(() => ({
+    messagesById: props.messagesById,
+    pendingPermissions: props.pendingPermissions,
+  }), [props.messagesById, props.pendingPermissions]);
   const [graph, setGraph] = useState<ConversationGraph | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedRootId, setSelectedRootId] = useState<string>("");
@@ -1133,9 +1162,11 @@ function GraphPanelView(props: {
                 </div>
               ) : null}
               <div className="graphCanvasFlow">
-                <ReactFlowProvider>
-                  <GraphCanvas graph={graph} selectedRootId={selectedRootId} onLocateMessage={props.onLocateMessage} onVisibilityChange={handleVisibilityChange} />
-                </ReactFlowProvider>
+                <EvidenceContext.Provider value={evidence}>
+                  <ReactFlowProvider>
+                    <GraphCanvas graph={graph} selectedRootId={selectedRootId} onLocateMessage={props.onLocateMessage} onVisibilityChange={handleVisibilityChange} />
+                  </ReactFlowProvider>
+                </EvidenceContext.Provider>
               </div>
             </>
           ) : error ? (
