@@ -25,7 +25,7 @@ For the complete public terminology and routing rules, see
 
 ## Step 0: Check Prerequisites
 
-Orbit requires Node.js 22 or newer and at least one supported runtime:
+Orbit requires Node.js 22.12.0 or newer and at least one supported runtime:
 
 ```powershell
 node --version
@@ -42,12 +42,10 @@ settings panel.
 From the project directory:
 
 ```powershell
-npm ci
-npm run build
-npm run dev
+npm start
 ```
 
-Open `http://localhost:4317`.
+Open the URL printed on startup. Bun is only required for the full build (tested with 1.4.5).
 
 ## Step 2: Create A Workspace
 
@@ -63,7 +61,7 @@ runtimes. You can rename, disable, remove, or add employees from settings.
 
 1. Open the digital employee settings from the sidebar.
 2. Confirm each enabled employee has a unique display name.
-3. Confirm the selected runtime is available.
+3. Verify a real reply in settings. Discovery is not authentication. New conversations default to Ask.
 4. Rename an employee when a name better fits your workflow.
 5. Save the configuration.
 

@@ -77,6 +77,8 @@ test("release workflow verifies, creates an npm package for every supported targ
   assert.match(workflow, /package\/LICENSE/);
   assert.match(workflow, /package\/dist\/bin\/"\$\{BINARY\}"/);
   assert.match(workflow, /package\/dist\/ui\/\*/);
+  assert.match(workflow, /node scripts\/package-portable\.mjs release/);
+  assert.match(workflow, /npm run smoke:clean -- release\/\*-portable\.tgz/);
   assert.match(workflow, /needs: verify/);
   assert.match(workflow, /needs: build/);
   assert.match(workflow, /if: github\.event_name == 'push'/);

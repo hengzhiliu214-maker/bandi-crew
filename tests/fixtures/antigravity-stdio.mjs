@@ -31,6 +31,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     option.currentValue = params.value;
     reply(id, { configOptions });
   } else if (method === "session/prompt") {
+    if (process.env.TEST_CHALLENGE === "1") {
+      const text = params.prompt[0].text.split(" ").at(-1);
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      reply(id, { stopReason: "end_turn" });
+      continue;
+    }
     promptId = id;
     const toolCall = { toolCallId: "read", kind: "read", title: "Read", status: "pending" };
     update({ sessionUpdate: "tool_call", ...toolCall });

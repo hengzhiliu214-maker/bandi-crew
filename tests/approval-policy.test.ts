@@ -348,3 +348,32 @@ test("no automatic decision for a persistent option or Codex session", async t =
     assert.equal(log.read().events.length, 0);
   }
 });
+
+test("compound reads pin cwd, redact arguments and reject ambiguous command languages", { skip: process.platform === "win32" }, t => {
+  const { cwd, base, decide } = fixture(t);
+  mkdirSync(join(cwd, "docs"));
+  writeFileSync(join(cwd, "docs/info.md"), "sample");
+  symlinkSync(base, join(cwd, "docs/link"), "dir");
+  const check = (command: string) => decide("execute", { command }, "Bash");
+  for (const command of [
+    "cd ./docs && grep -n 'sample' info.md && sed -n '1,20p' info.md && cat info.md",
+    "cd " + cwd + " && echo ok && git rev-parse --short HEAD && node -e 'console.log(123)'",
+    "node -e 'console.log(require(\"node:fs\").readFileSync(\"readme.md\", \"utf8\"))'",
+    "node -e \"console.log('sample')\" && echo 'sample'",
+  ]) {
+    const summary = check(command);
+    assert.ok(summary, command);
+    assert.doesNotMatch(summary, /info|docs|sample|123|readme/);
+  }
+  for (const command of [
+    "cd docs && cat info.md", "cd ./docs && cat readme.md", "cd ./docs && cat link/file",
+    "cd ./docs && cd .. && pwd", "cd ../ && echo ok", "cd ./docs && tsc --noEmit",
+    "grep -f x readme.md", "grep '--help' readme.md", "grep -n x .env", "grep -n x readme.md > out",
+    "sed -i '1d' readme.md", "sed -n '1w out' readme.md", "sed -n '1e touch x' readme.md",
+    "echo ok && git push", "echo ok && git -c x=y status", "echo ok && rm readme.md", "echo ok && curl example.org",
+    "echo $(touch x)", "echo 'x' && node -e 'console.log(1);fetch(1)'", "node -e 'console.log(process.env)'",
+    "node -e 'console.log(require(\"fs\").readFileSync(\"../a\",\"utf8\"))'",
+    "node -e 'console.log(require(\"fs\").writeFileSync(\"x\",\"utf8\"))'",
+    "node -e \"console.log('$(id)')\"", "echo ok\n", "echo ok && npm test",
+  ]) assert.equal(check(command), undefined, command);
+});

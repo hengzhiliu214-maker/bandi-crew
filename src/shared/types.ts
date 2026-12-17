@@ -952,7 +952,11 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalRuntimeConfig = {
   enableRunLogs: false, // 默认关闭，避免占用磁盘空间
 };
 
+export type ReplyCheck = "verified" | "unauthenticated" | "unavailable" | "timeout";
+
 export type RuntimeAvailability = {
+  /** Discovery only. Never a successful authenticated reply. */
+  readiness?: "unverified" | "missing";
   runtime: string;
   available: boolean;
   path: string | null;

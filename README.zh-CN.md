@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/kevinforge/orbit/actions/workflows/ci.yml"><img src="https://github.com/kevinforge/orbit/actions/workflows/ci.yml/badge.svg" alt="CI 状态"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" alt="Node.js 22 或更高版本"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.12.0-339933.svg" alt="Node.js 22.12.0 或更高版本"></a>
 </p>
 
 ## Orbit 是什么
@@ -24,16 +24,11 @@ Orbit 可以把一个本地项目目录变成一个数字员工协作工作台�
 
 员工通过 Agent Client Protocol（ACP）连接 Claude Code、Codex 或 CodeBuddy。Orbit 负责工作区、会话历史、任务路由、任务队列、审批、会话连续性和 UI；具体的模型访问与工具执行仍由用户选择的运行时负责。
 
-## 📦 安装方式
+## 📦 班底队安装
 
-如果你已经在本机使用 Claude Code、Codex 或 CodeBuddy，直接复制下面的提示发给它：
+拿到本版源码并核对校验值后，在解压目录用 **Node.js ≥22.12.0** 执行 `npm start`。无需 Bun，会按锁文件安装依赖、构建网页并前台启动。按日志打开本机地址。新会话默认「向我审批」。展开一个数字员工，点击「验证回复」；找到命令不代表已登录。
 
-```text
-请帮我使用 npm 安装 Orbit，执行远程包安装命令：
-npm install -g @kevinforge/orbit
-然后运行 orbit，并确认 http://localhost:4317 可以访问。不要安装公开 npm
-上那个无关的 orbit 包。
-```
+[十分钟验收与排错](docs/BANDI-INSTALL.md) · 上游 Orbit 的公开 npm 包不含此版本。
 
 ## 实际协作演示
 
@@ -113,45 +108,15 @@ flowchart LR
 
 ### 环境要求
 
-- Node.js 22 或更高版本。
+- Node.js 22.12.0 或更高版本。
 - 至少安装并登录一个运行时：Claude Code、Codex，或支持 ACP 的 CodeBuddy。
 - 如果要从源码构建独立可执行文件，还需要 Bun。
 
 Orbit 已经内置 Claude Code 和 Codex 的 ACP 协议适配器，不需要额外安装 `claude-agent-acp` 或 `codex-acp`。CodeBuddy 需要单独安装，例如执行 `npm install -g @tencent-ai/codebuddy-code`，并且必须能在本机运行 ACP 模式。
 
-### 从源码运行
+### 启动
 
-```powershell
-git clone https://github.com/kevinforge/orbit.git
-cd orbit
-npm ci
-npm run build
-npm run dev
-```
-
-然后在浏览器打开 [http://localhost:4317](http://localhost:4317)。
-
-Orbit 只监听本机。本地 API 没有鉴权，并会拒绝 Host 头不是回环地址的请求，因此不应
-暴露给其他设备。
-
-### 安装发布包
-
-从 [GitHub Releases](https://github.com/kevinforge/orbit/releases) 下载与你的操作系统匹配的安装包，然后在本地安装：
-
-```powershell
-npm install -g .\orbit-<version>-windows-x64.tgz
-orbit
-```
-
-Linux 和 macOS 用户请使用对应平台的 `.tgz` 包。稳定版本也会发布到 npm 的
-`@kevinforge/orbit` 作用域。当前版本可以这样安装：
-
-```powershell
-npm install -g @kevinforge/orbit@1.4.0
-orbit
-```
-
-不要安装公开 npm 上那个无关的 `orbit` 包。
+源码用 `npm start`；同平台便携包解压后用 `./bin/orbit`。按日志打开回环地址；本地接口无账号鉴权。仅完整编译 `npm run build` 另需 Bun（实测 1.4.5，非最低版本声明）。便携目录保留 bin、ui、runtime 三者。[构建说明](docs/standalone-build.md)
 
 ### 发出第一条任务
 

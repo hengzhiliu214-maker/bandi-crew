@@ -15,6 +15,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { stageAdapters } from "./stage-adapters.mjs";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -75,14 +76,14 @@ function buildStandalone(platformKey, options = {}) {
   // Build the standalone executable with Bun
   const args = [
     "build",
-    path.join(root, "src", "standalone-entry.ts"),
+    "src/standalone-entry.ts",
     "--compile",
     "--bytecode",
     "--minify",
     "--sourcemap=none",
     `--target=${platform.target}`,
     `--outfile=${outfile}`,
-    "--define:process.env.ORBIT_STANDALONE=true",
+    "--conditions=orbit-standalone",
   ];
 
   const result = spawnSync("bun", args, {
@@ -101,6 +102,10 @@ function buildStandalone(platformKey, options = {}) {
     if (filename.endsWith(".map")) {
       fs.rmSync(path.join(outDir, filename));
     }
+  }
+
+  if (fs.readFileSync(outfile).includes(Buffer.from(root))) {
+    throw new Error("Build directory leaked into standalone binary");
   }
 
   console.log(`✅ Built: ${outfile}`);
@@ -158,6 +163,9 @@ function main() {
   try {
     fs.rmSync(path.join(root, "dist", "bin"), { recursive: true, force: true });
 
+    const native = !buildAll && !packageLayout && (!targetPlatform || targetPlatform === getCurrentPlatform());
+    if (native) stageAdapters(root);
+    else fs.rmSync(path.join(root, "dist", "runtime"), { recursive: true, force: true });
     if (buildAll) {
       const results = buildAllPlatforms({ packageLayout });
       console.log("\n📦 Build Summary:");
@@ -180,7 +188,8 @@ function main() {
 
     console.log("\n🎉 Standalone build complete!");
     console.log("\n📋 Distribution:");
-    console.log("   Copy the binary and UI assets together:");
+    console.log(native ? "   Copy dist/ including runtime/ (same OS and architecture)." :
+      "   Cross builds require npm installation for target-specific adapters.");
     console.log("   - dist/bin/orbit (standalone binary)");
     console.log("   - dist/ui/ (UI assets folder)");
     console.log("\n📖 See docs/standalone-build.md for detailed instructions.");

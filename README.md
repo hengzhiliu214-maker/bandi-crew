@@ -15,7 +15,7 @@
 <p align="center">
   <a href="https://github.com/kevinforge/orbit/actions/workflows/ci.yml"><img src="https://github.com/kevinforge/orbit/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22-339933.svg" alt="Node.js 22 or newer"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D22.12.0-339933.svg" alt="Node.js 22.12.0 or newer"></a>
 </p>
 
 ## What Orbit is
@@ -31,17 +31,11 @@ Client Protocol (ACP). Orbit owns the workspace, conversation history, routing,
 queues, approvals, session continuity, and UI; each vendor runtime remains
 responsible for its own model access and tool execution.
 
-## 📦 Installation
+## 📦 Bandi Crew installation
 
-If you already use Claude Code, Codex, or CodeBuddy locally, copy this prompt
-to your agent:
+From the verified derivative source directory, run **`npm start`** with Node.js ≥22.12.0 and npm. It installs locked dependencies, builds the UI and starts the server without Bun. Open the address in the log. New conversations default to Ask. In employee settings, verify a reply; detection alone does not verify sign-in.
 
-```text
-Please install Orbit for me with npm using the remote package:
-npm install -g @kevinforge/orbit
-Then run orbit and verify that http://localhost:4317 is available. Do not
-install the unrelated public package named orbit.
-```
+[Clean acceptance and recovery (Chinese)](docs/BANDI-INSTALL.md). The public upstream Orbit package is not this build.
 
 ## See it in action
 
@@ -138,7 +132,7 @@ start with a blank workspace and create your own team.
 
 ### Requirements
 
-- Node.js 22 or newer.
+- Node.js 22.12.0 or newer.
 - At least one installed and authenticated runtime: Claude Code, Codex, or
   CodeBuddy with ACP support.
 - Bun is also required when building the standalone executable from source.
@@ -148,41 +142,9 @@ need to install `claude-agent-acp` or `codex-acp` separately. CodeBuddy is
 installed separately, for example with `npm install -g @tencent-ai/codebuddy-code`,
 and must be able to run its ACP mode on the local machine.
 
-### Run from a source checkout
+### Start
 
-```powershell
-git clone https://github.com/kevinforge/orbit.git
-cd orbit
-npm ci
-npm run build
-npm run dev
-```
-
-Open [http://localhost:4317](http://localhost:4317) in your browser.
-
-Orbit listens on the local machine only. The local API has no authentication and
-rejects requests whose `Host` header is not a loopback address, so it is not meant
-to be exposed to other devices.
-
-### Install a release package
-
-Download the package for your operating system from [GitHub Releases](https://github.com/kevinforge/orbit/releases), then install it locally:
-
-```powershell
-npm install -g .\orbit-<version>-windows-x64.tgz
-orbit
-```
-
-Linux and macOS users should use the package matching their platform. The
-stable releases are also published as `@kevinforge/orbit` on npm. For the
-current release:
-
-```powershell
-npm install -g @kevinforge/orbit@1.4.0
-orbit
-```
-
-Do not install the unrelated public package named `orbit`.
+Run `npm start` from this source tree, or `./bin/orbit` from the matching unpacked portable package. Keep bin, ui and runtime together. Use the logged loopback URL; the local API is unauthenticated. Only the full `npm run build` requires Bun (tested with 1.4.5, not a minimum). See [building](docs/standalone-build.md).
 
 ### Send the first task
 

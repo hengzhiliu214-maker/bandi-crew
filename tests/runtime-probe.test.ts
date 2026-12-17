@@ -29,6 +29,7 @@ test("probeAllRuntimes returns results for all six runtimes", async () => {
   assert.ok(names.includes("agy"));
   for (const result of results) {
     assert.equal(typeof result.available, "boolean");
+    assert.equal(result.readiness, result.available ? "unverified" : "missing");
     if (result.available) {
       assert.ok(result.path, `${result.runtime} should have path when available`);
     } else {

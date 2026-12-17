@@ -44,6 +44,7 @@ import {
   ENGINE_EVENTS_SCHEMA_VERSION,
   readEngineEvents,
 } from "../core/engine-events.ts";
+import { checkRuntimeReply } from "../core/runtime-reply.ts";
 import { probeAllRuntimes, runtimeKindToCliKey, type RuntimeProbeResult } from "../core/runtime-probe.ts";
 import type { AgentConfig } from "../core/agent-config-store.ts";
 import { WorkspaceConfigStore } from "../core/workspace-config-store.ts";
@@ -152,6 +153,7 @@ const PROBE_INTERVAL_MS = Number(process.env.ORBIT_RUNTIME_PROBE_INTERVAL_MS ?? 
 const AUTO_PORT_RETRY_LIMIT = 10;
 const SHUTDOWN_FORCE_EXIT_MS = 2000;
 let runtimeAvailability: Map<string, RuntimeProbeResult> = new Map();
+let checkingReply = false;
 let probeTimer: ReturnType<typeof setInterval> | null = null;
 let shuttingDown = false;
 const modelProbeStates = new Map<string, Map<AgentConfig["runtime"], AgentModelProbeState>>();
@@ -1992,6 +1994,32 @@ const server = http.createServer(async (req, res) => {
       configStore.save(workspaceId, configs);
       refreshEnabledAgentsForWorkspace(workspaceId, configs);
       sendJson(res, 200, configs);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/runtimes/reply-check") {
+      res.setHeader("Cache-Control", "no-store");
+      if (req.headers["x-orbit-panel"] !== "reply-check"
+        || (req.headers.origin && req.headers.origin !== "http://" + req.headers.host)) {
+        sendJson(res, 403, { ok: false });
+        return;
+      }
+      const kind = url.searchParams.get("runtime");
+      if (!isAgentRuntimeKind(kind)) {
+        sendJson(res, 400, { ok: false });
+        return;
+      }
+      if (checkingReply) {
+        sendJson(res, 409, { ok: false });
+        return;
+      }
+      checkingReply = true;
+      try {
+        const status = runtimeAvailable(kind) ? await checkRuntimeReply(kind) : "unavailable";
+        sendJson(res, 200, { status });
+      } finally {
+        checkingReply = false;
+      }
       return;
     }
 

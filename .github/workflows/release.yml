@@ -138,6 +138,13 @@ jobs:
             esac
           done < <(tar -tzf "${package_path}")
 
+      - name: Package and relocate native adapters (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          node scripts/package-portable.mjs release
+          npm run smoke:clean -- release/*-portable.tgz
+
       - name: Upload packaged asset
         uses: actions/upload-artifact@v4
         with:

@@ -2,7 +2,11 @@
 
 Orbit 通过 GitHub Release 分发按平台构建的 npm 安装包。安装包内包含 Bun 编译的独立可执行文件和 UI 静态资源。
 
+班底队的原生便携包另用 `npm run package:portable`（macOS/Linux），与依赖 npm 安装的多平台包区分。不要用上游包验收班底队。[安装与自检](BANDI-INSTALL.md)
+
 ## 发布前构建
+
+Node.js ≥22.12.0、npm、Bun（实测 1.4.5，非最低版本）。先执行 `npm ci --include=dev --include=optional`。
 
 ```powershell
 npm run build
@@ -11,6 +15,8 @@ npm run build
 这会生成：
 - `dist/bin/orbit.exe`（Windows）或 `dist/bin/orbit`（Linux/macOS）— 字节码编译的可执行文件
 - `dist/ui/` — UI 静态资源
+- `dist/runtime/` — 原生构建从根锁文件安装的 Codex、Claude 适配器及平台依赖；随 bin、ui 整体搬迁，运行时仍需 Node。交叉编译或 `build:all` 不打入宿主机依赖，走目标机 npm 安装。
+- 原生 POSIX runner 另生成 `*-portable.tgz` 并解压自检，不混入多平台 npm 组装。
 
 构建后可以运行启动冒烟测试，确认独立可执行文件可以启动本地服务并返回 `/api/state`：
 

@@ -23,11 +23,17 @@
     "workspace"
   ],
   "type": "module",
+  "imports": {
+    "#package-paths": {
+      "orbit-standalone": "./src/core/standalone-paths.ts",
+      "default": "./src/core/package-paths.ts"
+    }
+  },
   "bin": {
     "orbit": "bin/orbit.js"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "files": [
     "bin/orbit.js",
@@ -38,8 +44,11 @@
   "scripts": {
     "postinstall": "node install.cjs",
     "dev": "tsx src/server/index.ts",
+    "start": "node scripts/start-bandi.mjs",
+    "smoke:clean": "node scripts/smoke-clean.mjs",
     "build": "tsc --noEmit && vite build && node scripts/build-standalone.mjs",
     "build:all": "tsc --noEmit && vite build && node scripts/build-standalone.mjs --all --package-layout",
+    "package:portable": "node scripts/package-portable.mjs",
     "package:npm": "node scripts/assemble-npm-package.mjs",
     "release:check": "node scripts/verify-release-readiness.mjs v1.4.0",
     "release:check:strict": "node scripts/verify-release-readiness.mjs v1.4.0 --strict",

@@ -1,3 +1,4 @@
+import { RuntimeReplyCheck } from "./RuntimeReplyCheck.tsx";
 import { hasFormAnswer } from "../shared/interaction-outcome.ts";
 import { modelRejection, selectableModels } from "../shared/model-policy.ts";
 import { CSSProperties, FormEvent, KeyboardEvent, MouseEvent, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -148,14 +149,25 @@ function loadRightPanelTab(): RightPanelTab {
 }
 
 export function resolveApprovalMode(storedMode: string | null): ApprovalMode {
-  return storedMode === "ask" ? "ask" : "full-access";
+  return storedMode === "full-access" ? "full-access" : "ask";
 }
 
-function loadApprovalMode(): ApprovalMode {
+// Never promote an empty conversation from a browser-wide legacy preference.
+// Snapshot the initial choice so the first message cannot change the mode.
+export function conversationApproval(key: string, hasHistory: boolean, storage: Pick<Storage, "getItem">): ApprovalMode {
+  const saved = storage.getItem(key);
+  return resolveApprovalMode(saved ?? (hasHistory ? storage.getItem(APPROVAL_MODE_STORAGE_KEY) : null));
+}
+
+function approvalStorageKey(workspaceId: string, conversationId: string) {
+  return APPROVAL_MODE_STORAGE_KEY + ":" + JSON.stringify([workspaceId, conversationId]);
+}
+
+function loadApprovalMode(key: string, hasHistory: boolean): ApprovalMode {
   try {
-    return resolveApprovalMode(window.localStorage.getItem(APPROVAL_MODE_STORAGE_KEY));
+    return conversationApproval(key, hasHistory, window.localStorage);
   } catch {
-    return "full-access";
+    return "ask";
   }
 }
 
@@ -178,7 +190,12 @@ export function App() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const [content, setContent] = useState("");
-  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(loadApprovalMode);
+  const approvalKey = approvalStorageKey(state.workspace.id, state.conversation.id);
+  const [selection, setSelection] = useState({ key: "", mode: "ask" as ApprovalMode });
+  const approvalMode = selection.key === approvalKey ? selection.mode
+    : loadApprovalMode(approvalKey, Boolean(state.conversation.id && state.messages.length));
+  if (selection.key !== approvalKey) setSelection({ key: approvalKey, mode: approvalMode });
+  const setApprovalMode = (mode: ApprovalMode) => setSelection({ key: approvalKey, mode });
   const [showApprovalModeMenu, setShowApprovalModeMenu] = useState(false);
   const [resolvingPermissionIds, setResolvingPermissionIds] = useState<string[]>([]);
   const [resolvingElicitationIds, setResolvingElicitationIds] = useState<string[]>([]);
@@ -322,11 +339,11 @@ export function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(APPROVAL_MODE_STORAGE_KEY, approvalMode);
+      if (state.conversation.id) window.localStorage.setItem(approvalKey, approvalMode);
     } catch {
       // Approval mode still applies to this tab when storage is unavailable.
     }
-  }, [approvalMode]);
+  }, [approvalKey, approvalMode, state.conversation.id]);
 
   const isAnyAgentRunning = state.agents.some((a) => a.status === "running");
   // messages 上的 runStatus 覆盖被 AgentRegistry.states() 过滤的 internal 监工：
@@ -1038,6 +1055,7 @@ export function App() {
         // 先同步地址栏：refreshState 校验地址栏与请求上下文是否一致，
         // 请求晚于 URL 更新会被当成过期响应丢弃。
         window.history.replaceState(null, "", `${window.location.pathname}${pageContextQuery(nextContext)}${window.location.hash}`);
+        setSelection({ key: approvalStorageKey(nextContext.workspaceId, sentConversationId), mode: approvalMode });
         setState((current) => ({ ...current, conversation: { ...current.conversation, id: sentConversationId } }));
         refreshConversations();
         // 首条消息的 created 事件可能在会话 id 落地前送达并被丢弃，补一次全量拉取兜底。
@@ -4437,7 +4455,7 @@ function AgentManagerPanel({
               </div>
             ) : null}
             <div className="runtimeProbeRow">
-              <span>安装或更新命令行工具后，可以重新检测运行环境。</span>
+              <span>重新检测只查找命令。展开员工后可单独验证一次真实回复。</span>
               <button type="button" className="runtimeRefreshBtn" onClick={onRefreshRuntimes} disabled={isRefreshingRuntimes}>
                 {isRefreshingRuntimes ? "检测中..." : "重新检测运行环境"}
               </button>
@@ -4497,10 +4515,10 @@ function AgentManagerPanel({
                                     type="button"
                                     className={`pillBtn ${isCurrent ? "pillActive" : ""} ${isMissing ? "pillMissing" : ""}`}
                                     onClick={() => updateConfig(i, { runtime: r })}
-                                    title={isMissing ? `${meta.label} 未安装，安装后点击重新检测` : isAvail === true ? `${meta.label} 已就绪` : `${meta.label} 检测中...`}
+                                    title={isMissing ? `${meta.label} 未安装，安装后点击重新检测` : isAvail === true ? `${meta.label} 已检测到命令，回复待验证` : `${meta.label} 检测中...`}
                                   >
                                     {meta.label}
-                                    {isAvail === true ? <span className="pillCheck"> ✓</span> : isAvail === undefined ? <span className="pillUnknown"> ?</span> : null}
+                                    {isAvail === undefined ? <span className="pillUnknown"> ?</span> : null}
                                   </button>
                                   {isMissing ? (
                                     <a href={meta.installUrl} target="_blank" rel="noopener noreferrer" className="runtimePillInstallLink">
@@ -4511,6 +4529,9 @@ function AgentManagerPanel({
                               );
                             })}
                           </div>
+                          {isRuntimeAvailable(config.runtime) === true && (
+                            <RuntimeReplyCheck key={config.runtime + ":" + config.id} runtime={config.runtime} />
+                          )}
                           {isRuntimeAvailable(config.runtime) === false && (() => {
                             const meta = runtimeMeta(config.runtime);
                             return (

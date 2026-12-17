@@ -661,7 +661,7 @@ export async function probeAcpModelState(
   const probeOptions: AcpRunOptions = {
     ...options,
     prompt: "",
-    approvalMode: "full-access",
+    approvalMode: "ask",
   };
   let connection: AcpConnection | undefined;
   let timeout: NodeJS.Timeout | undefined;
@@ -716,7 +716,7 @@ export async function probeAcpCommands(
   const probeOptions: AcpRunOptions = {
     ...options,
     prompt: "",
-    approvalMode: "full-access",
+    approvalMode: "ask",
   };
   let connection: AcpConnection | undefined;
   let timeout: NodeJS.Timeout | undefined;

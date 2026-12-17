@@ -28,92 +28,23 @@ node --version
 npm --version
 ```
 
-如果 `node --version` 显示 `v22.x.x` 或更高版本，并且 `npm --version` 能显示版本号，说明 Node.js 和 npm 已可用。
+如果 `node --version` 显示 `v22.12.0` 或更高版本，并且 `npm --version` 能显示版本号，说明 Node.js 和 npm 已可用。
 
-如果没有 Node.js，或版本低于 22：
+如果没有 Node.js，或版本低于 22.12.0：
 
 1. 打开 https://nodejs.org/
-2. 下载 LTS 版本，要求 Node.js 22 或更高。
+2. 下载 LTS 版本，要求 Node.js 22.12.0 或更高。
 3. 使用默认选项安装。
 4. 关闭当前终端，重新打开一个新的终端。
 5. 再次运行 `node --version` 和 `npm --version`。
 
-Orbit 提供网页工作台，真正执行任务的是背后的 CLI 运行时。你至少需要一个运行时可用，不需要一开始就安装全部三个。
+## 第 1 步：从本版源码安装并启动
 
-检查你准备使用的厂商运行时：
+在核验过的班底队源码目录执行 `npm start`。不用 Bun。完整构建另需 Bun（实测 1.4.5）。上游公开 npm 包不是此版本。
 
-```powershell
-claude --version
-codex --version
-codebuddy --version
-```
+## 第 2 步：打开并登录
 
-如果至少一个命令能显示版本，就可以继续。缺少的运行时以后也可以按 Orbit UI 里的提示安装。
-
-如果三个命令都不可用，请至少安装一个：
-
-| 运行时 | 常见用途 | 安装方式 |
-| --- | --- | --- |
-| Claude Code | 开发、监督 | Orbit 已内置 ACP 适配器，只需安装并登录 Claude Code |
-| OpenAI Codex | 产品、架构、通用任务 | Orbit 已内置 ACP 适配器，只需安装并登录 Codex |
-| CodeBuddy | 测试或自定义员工 | `npm install -g @tencent-ai/codebuddy-code` |
-
-如果 npm 安装卡住、超时或下载失败，通常是网络无法稳定访问 npm 源。可以切换到能访问 npm 的网络，或临时使用镜像源：
-
-```powershell
-npm config set registry https://registry.npmmirror.com
-```
-
-安装运行时后，再按各自 CLI 的提示完成登录。Orbit 会自动使用内置的 ACP 适配器连接 Claude Code 和 Codex，不需要额外安装 `claude-agent-acp` 或 `codex-acp`。Orbit 只能调用已经能在本机正常运行的运行时。
-
-## 第 1 步：安装 Orbit
-
-### 从 GitHub Release 安装
-
-下载与你的操作系统匹配的 Orbit 发布包，然后在发布包所在目录打开终端。Windows x64 用户执行：
-
-```powershell
-npm install -g .\orbit-<version>-windows-x64.tgz
-```
-
-Linux 和 macOS 用户请使用对应平台的 `.tgz` 安装包。
-
-### 从公开 npm 安装
-
-公开 npm 发布准备好之后，可以安装 scoped 包：
-
-```powershell
-npm install -g @kevinforge/orbit
-```
-
-不要安装公开 npm 上的 `orbit` 包。那个包与本项目无关。如果你已经执行过 `npm install -g orbit`，并且启动时报 `ERR_PACKAGE_PATH_NOT_EXPORTED` 或 `uuid/v1`，请先卸载错误的包：
-
-```powershell
-npm uninstall -g orbit
-npm install -g @kevinforge/orbit
-```
-
-### 从源码运行
-
-```powershell
-npm ci
-npm run build
-npm run dev
-```
-
-## 第 2 步：启动 Orbit
-
-执行：
-
-```powershell
-orbit
-```
-
-启动成功后，打开浏览器访问：
-
-```text
-http://localhost:4317
-```
+按终端打印的地址打开页面。另开终端进入同一目录，执行 `./node_modules/.bin/codex login` 完成本人登录。其它运行时单独配置。[成品、十分钟验收及故障自救](BANDI-INSTALL.md)
 
 ## 第 3 步：创建第一个工作区
 
@@ -134,7 +65,7 @@ http://localhost:4317
 1. 点击“数字员工”旁边的 `+`。
 2. 在弹窗里打开需要的数字员工开关。
 3. 新手建议至少启用“蔡一平”；如果需要完整协作流程，再启用“范同经”、“甄架构”和“田小坑”。复杂协作的内置监工通过会话模式菜单启用，无需配置为数字员工。
-4. 检查每个数字员工的运行时是否显示可用。
+4. 展开运行时，点击「验证回复」。找到命令只表示已安装。新会话默认「向我审批」。
 5. 点击保存。
 
 如果 Orbit 提示某个运行时未安装，先复制页面上的安装命令，在终端里安装对应 CLI，并完成 CLI 自己的登录流程。回到 Orbit 后点击“重新检测运行环境”。

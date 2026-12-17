@@ -9,13 +9,7 @@ export { runtimeKindToCliKey, runtimeMeta, type RuntimeMeta } from "./runtime-me
 
 const execFileAsync = promisify(execFile);
 
-export type RuntimeProbeResult = {
-  runtime: string;
-  available: boolean;
-  path: string | null;
-  error?: string;
-  checkedAt: string;
-};
+export type RuntimeProbeResult = import("../shared/types.ts").RuntimeAvailability;
 
 const TIMEOUT_MS = 5000;
 
@@ -61,7 +55,10 @@ export async function probeRuntime(command: string): Promise<RuntimeProbeResult>
 export type RuntimeAvailabilityMap = Record<string, RuntimeProbeResult>;
 
 export async function probeAllRuntimes(): Promise<RuntimeProbeResult[]> {
-  return Promise.all(defaultAcpRunnerRegistry.list().map((registration) => probeAcpRunner(registration)));
+  return Promise.all(defaultAcpRunnerRegistry.list().map(async registration => {
+    const result = await probeAcpRunner(registration);
+    return { ...result, readiness: result.available ? "unverified" : "missing" };
+  }));
 }
 
 async function probeAcpRunner(registration: AcpRunnerRegistration): Promise<RuntimeProbeResult> {
@@ -82,9 +79,11 @@ async function probeAcpRunner(registration: AcpRunnerRegistration): Promise<Runt
     }
   }
   if (path.isAbsolute(resolved)) {
-    return fs.existsSync(resolved)
-      ? { runtime: registration.availabilityKey, available: true, path: resolved, checkedAt }
-      : { runtime: registration.availabilityKey, available: false, path: null, error: `Configured path not found: ${resolved}`, checkedAt };
+    try {
+      fs.accessSync(resolved, fs.constants.X_OK);
+      if (fs.statSync(resolved).isFile()) return { runtime: registration.availabilityKey, available: true, path: resolved, checkedAt };
+    } catch { /* absent or non-executable */ }
+    return { runtime: registration.availabilityKey, available: false, path: null, error: "CLI not executable", checkedAt };
   }
   const result = await probeRuntime(resolved);
   return { ...result, runtime: registration.availabilityKey };

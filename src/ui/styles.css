@@ -418,8 +418,8 @@ button:active:not(:disabled) {
 }
 
 .statusDot.idle {
-  background: var(--success);
-  box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.12);
+  background: var(--text-secondary);
+  box-shadow: none;
 }
 
 .statusDot.running,

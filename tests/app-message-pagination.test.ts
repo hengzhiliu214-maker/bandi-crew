@@ -8,6 +8,7 @@ import {
   mergeOlderMessagesPage,
   resolveActiveView,
   resolveApprovalMode,
+  conversationApproval,
 } from "../src/ui/App.tsx";
 import type { AgentState, AppState, ChatMessage, MessagePage, RunningSummary } from "../src/shared/types.ts";
 
@@ -26,10 +27,15 @@ function state(conversationId: string, messages: ChatMessage[]): AppState {
 }
 
 test("approval and view preferences fall back safely", () => {
-  assert.equal(resolveApprovalMode(null), "full-access");
+  assert.equal(resolveApprovalMode(null), "ask");
   assert.equal(resolveApprovalMode("ask"), "ask");
   assert.equal(resolveApprovalMode("full-access"), "full-access");
-  assert.equal(resolveApprovalMode("unknown"), "full-access");
+  assert.equal(resolveApprovalMode("unknown"), "ask");
+  const legacy = { getItem: (key: string) => key === "orbit.approvalMode" ? "full-access" : null };
+  assert.equal(conversationApproval("new", false, legacy), "ask");
+  assert.equal(conversationApproval("existing", true, legacy), "full-access");
+  assert.equal(conversationApproval("existing", true, { getItem: () => "ask" }), "ask");
+  assert.equal(conversationApproval("saved", false, { getItem: () => "full-access" }), "full-access");
   assert.equal(resolveActiveView("analysis"), "analysis");
   assert.equal(resolveActiveView("unknown"), "conversation");
 });

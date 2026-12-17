@@ -8,7 +8,7 @@
  *
  * When running the standalone binary:
  *   - Set ORBIT_UI_DIR=/path/to/ui/assets to specify UI asset location
- *   - Or place UI assets in ./dist/ui/ relative to the binary
+ *   - Or place UI assets in ../ui/ relative to the binary
  */
 
 import { validateLicenseAsync, generateMachineId, getHardwareInfo, ensureOrbitHomeDir } from "./license/index.ts";
