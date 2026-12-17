@@ -1,12 +1,8 @@
 name: Deploy website to GitHub Pages
 
+# Disabled pending GitHub Pages being enabled for this repository.
+# Re-add the push trigger (main + website/** paths) once Pages is on.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - website/**
-      - .github/workflows/deploy-pages.yml
   workflow_dispatch:
 
 permissions:
