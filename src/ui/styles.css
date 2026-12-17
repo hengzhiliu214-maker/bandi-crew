@@ -436,7 +436,7 @@ button:active:not(:disabled) {
 }
 
 .statusDot.runtimeMissing {
-  background: var(--subtext);
+  background: var(--text-muted);
   box-shadow: 0 0 0 3px rgba(100, 116, 139, 0.12);
 }
 
@@ -543,13 +543,13 @@ button:active:not(:disabled) {
 }
 
 .agentStatusPill.runtimeMissing {
-  border-color: var(--shadow-border);
-  color: var(--subtext);
+  border-color: var(--border);
+  color: var(--text-muted);
   background: var(--bg-sidebar);
 }
 
 .agentStatusPill.runtimeMissing::before {
-  background: var(--subtext);
+  background: var(--text-muted);
 }
 
 /* ── File preview panel（issue #165）──────────────────────── */
@@ -2943,7 +2943,7 @@ button:active:not(:disabled) {
   height: 22px;
   border: 0;
   border-radius: 6px;
-  color: #6f7882;
+  color: var(--text-muted);
   background: transparent;
   font-size: 16px;
   line-height: 1;
@@ -2952,7 +2952,7 @@ button:active:not(:disabled) {
 .navSectionHeader button:hover,
 .rowIconButton:hover {
   color: var(--text-primary);
-  background: #e7ebef;
+  background: var(--bg-hover);
 }
 
 .workspaceCard {
@@ -3083,7 +3083,7 @@ button:active:not(:disabled) {
   border: 0;
   border-radius: 7px;
   padding: 5px 7px;
-  color: #4d5660;
+  color: var(--text-secondary);
   background: transparent;
   text-align: left;
   font-size: 16px;
@@ -3091,7 +3091,7 @@ button:active:not(:disabled) {
 
 .workspaceNameButton:hover {
   color: var(--text-primary);
-  background: #e9edf1;
+  background: var(--bg-hover);
 }
 
 .workspaceNameButton span {
@@ -3218,7 +3218,7 @@ button:active:not(:disabled) {
 
 .rowActionMenu button:hover {
   color: var(--text-primary);
-  background: #eef2f5;
+  background: var(--bg-hover);
 }
 
 .nestedConversations {
@@ -3329,12 +3329,12 @@ button:active:not(:disabled) {
   min-height: 34px;
   border-radius: 7px;
   padding: 5px 8px;
-  background: #fff;
+  background: var(--bg-surface);
 }
 
 .rowRenameForm input {
   min-width: 0;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 7px;
   color: var(--text-primary);
@@ -3344,7 +3344,7 @@ button:active:not(:disabled) {
 }
 
 .rowRenameForm input:focus {
-  border-color: var(--accent-border);
+  border-color: var(--accent);
 }
 
 .rowRenameForm small {
@@ -3603,8 +3603,8 @@ button:active:not(:disabled) {
 }
 
 .rulesRemoveBtn:hover {
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--error-subtle);
+  color: var(--error);
 }
 
 .settingsSavedMsg {
@@ -3629,8 +3629,13 @@ button:active:not(:disabled) {
 
 .conversationList::-webkit-scrollbar-thumb,
 .compactAgents::-webkit-scrollbar-thumb {
-  background: #cfd6dd;
+  background: var(--border);
   border-radius: var(--radius-sm);
+}
+
+.conversationList::-webkit-scrollbar-thumb:hover,
+.compactAgents::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
 }
 
 /* 底部设置按钮 */
@@ -3661,7 +3666,7 @@ button:active:not(:disabled) {
 .sidebarUtilityBtn:hover:not(:disabled),
 .sidebarSettingsBtn:hover {
   background: var(--bg-hover);
-  color: var(--text);
+  color: var(--text-primary);
 }
 
 .sidebarUtilityBtn.active {
@@ -3771,7 +3776,7 @@ button:active:not(:disabled) {
 
 .analysisRange select:focus {
   border-color: var(--accent);
-  outline: 3px solid var(--accent-subtle);
+  outline: 2px solid var(--accent);
 }
 
 .analysisScroll {
@@ -4084,7 +4089,7 @@ button:active:not(:disabled) {
   height: 25px;
   margin-left: -6px;
   border: 2px solid var(--bg-surface);
-  border-radius: var(--radius-full);
+  border-radius: 50%;
   background: var(--accent-subtle);
   color: var(--accent);
   font-size: 9px;
@@ -4776,7 +4781,7 @@ button:active:not(:disabled) {
 }
 
 .pillUnknown {
-  color: var(--subtext);
+  color: var(--text-muted);
   font-size: 11px;
 }
 
@@ -5181,15 +5186,15 @@ button:active:not(:disabled) {
 }
 
 .modalFooter button.dangerButton {
-  background: #b42318;
-  border-color: #b42318;
-  color: #fff;
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--text-inverse);
 }
 
 .modalFooter button.dangerButton:hover {
-  background: #912018;
-  border-color: #912018;
-  color: #fff;
+  background: color-mix(in srgb, var(--error) 80%, black);
+  border-color: color-mix(in srgb, var(--error) 80%, black);
+  color: var(--text-inverse);
 }
 
 .modalFooter button.dangerButton:disabled {
@@ -5599,7 +5604,7 @@ button:active:not(:disabled) {
   padding: 8px 12px 6px;
   overflow-x: auto;
   border-bottom: 1px solid var(--border-light);
-  background: rgba(255, 255, 255, 0.35);
+  background: transparent;
 }
 
 .attachmentPreviewBar::-webkit-scrollbar {
@@ -5648,7 +5653,7 @@ button:active:not(:disabled) {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--text-tertiary);
+  background: var(--text-muted);
   color: white;
   border: 1px solid var(--bg-input);
   cursor: pointer;
@@ -5827,7 +5832,7 @@ button:active:not(:disabled) {
 
 .messageAttachmentFileSize {
   flex-shrink: 0;
-  color: var(--text-tertiary);
+  color: var(--text-muted);
   font-size: 11.5px;
 }
 
@@ -5869,7 +5874,7 @@ button:active:not(:disabled) {
 }
 
 .attachmentControlTrigger:focus-visible {
-  outline: 2px solid var(--accent-border);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
@@ -5904,7 +5909,7 @@ button:active:not(:disabled) {
 .attachmentFileChipMeta {
   flex-shrink: 0;
   font-size: 11px;
-  color: var(--text-tertiary);
+  color: var(--text-muted);
 }
 
 /* ===== Workspace Preset Styles ===== */
@@ -6688,7 +6693,7 @@ button:active:not(:disabled) {
   .workspaceTreeRow:hover,
   .conversationRow:hover,
   .agentButton:hover {
-    background: #eef1f5;
+    background: var(--bg-hover);
   }
 
   .workspaceTreeRow.active {
@@ -6751,7 +6756,7 @@ button:active:not(:disabled) {
   .agentButton.selected {
     border-color: transparent;
     border-left-color: var(--agent-color);
-    background: #eef1f5;
+    background: var(--bg-hover);
     box-shadow: none;
   }
 
@@ -6790,7 +6795,6 @@ button:active:not(:disabled) {
   }
 
   .sidebarBottom {
-    margin: 0 12px !important;
     padding: 10px 0 14px;
     gap: 2px;
     border-top: 1px solid var(--border);
@@ -7586,6 +7590,11 @@ button:active:not(:disabled) {
   font-weight: 600;
 }
 
+.graphTabBtn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
 .graphTabCount {
   background: var(--error);
   color: #fff;
@@ -7926,7 +7935,7 @@ button:active:not(:disabled) {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 10px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border-light);
   font-size: 12px;
   color: var(--text-muted);
@@ -8363,8 +8372,10 @@ button:active:not(:disabled) {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.quotaHeader, .quotaEmpty { padding: 10px 14px; color: var(--text-secondary); font-size: 12px; }
+.quotaHeader, .quotaEmpty { padding: 8px 16px; color: var(--text-secondary); font-size: 12px; }
+.quotaHeader { border-bottom: 1px solid var(--border-light); }
 .quotaHeader button { color: var(--accent); background: none; border: none; padding: 4px; font-weight: 600; }
+.quotaHeader button:hover:not(:disabled) { text-decoration: underline; }
 .quotaHeader button:disabled { color: var(--text-muted); }
 .quotaCards { padding: 0 16px 16px; }
 .quotaCard h3::before {
@@ -8777,6 +8788,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .brandMark img { width: 23px; height: 23px; filter: grayscale(1) brightness(2); }
 .sidebar .connection { color: var(--nav-sub); background: none; border: none; padding: 0; font-size: 11px; white-space: nowrap; }
 .sidebar .connection.live { color: var(--nav-text); background: none; }
+.sidebar .connection.offline { color: color-mix(in srgb, var(--error) 55%, white); background: none; }
 .sidebarTop .t-button, .compactAgents .t-button, .sidebar .agentConfigIcon { color: var(--nav-text); background: transparent; border: none; }
 .sidebarTop .t-button:hover, .compactAgents .t-button:hover { background: var(--nav-hover); }
 .sidebar .navSectionHeader { color: var(--text-muted); font-size: 13px; font-weight: 600; letter-spacing: 0; }
@@ -8807,6 +8819,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
   background: var(--nav-hover);
 }
 .sidebar .compactAgents .agentButton.selected { box-shadow: inset 2px 0 var(--seat); }
+.sidebar .compactAgents .agentButton.agentRunning { background: var(--nav-hover); }
 .sidebar .agentText strong { color: var(--nav-text); font-size: 14px; }
 .sidebar .agentTextRow { width: 100%; min-width: 0; justify-content: space-between; }
 .sidebar .agentConfigIcon { flex: none; opacity: .8; }
@@ -8835,7 +8848,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .sidebar .agentButton.statusHidden { grid-template-columns: 10px minmax(0, 1fr); grid-template-areas: "dot text"; }
 .sidebar .agentButton.statusHidden::before { content: ""; grid-area: dot; width: 9px; height: 9px; border-radius: 50%; }
 .sidebar .statusDot:is(.running, .starting) { outline: 1px solid var(--nav-sub); outline-offset: 2px; }
-.sidebar .statusDot:is(.error, .stopped) { outline: 2px solid var(--error); outline-offset: 1px; border-radius: 2px; }
+.sidebar .statusDot:is(.error, .stopped) { outline: 2px solid color-mix(in srgb, var(--error) 55%, white); outline-offset: 1px; border-radius: 2px; }
 
 /* Reading pane and tools share a baseline. */
 .conversation { container-type: inline-size; }
