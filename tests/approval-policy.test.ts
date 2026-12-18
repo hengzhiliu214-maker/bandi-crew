@@ -139,10 +139,10 @@ test("one invalid segment, extra shell syntax or more than four commands require
   const { base, cwd, decide } = fixture(t);
   symlinkSync(base, join(cwd, "alias"), "dir");
   for (const command of [
-    "pwd && rm x", "ls | head", "pwd; ls", "pwd && npm test", "npm run build && pwd", "pwd && unknown && ls",
+    "pwd && rm x", "ls | head", "pwd; rm x", "pwd && npm test", "npm run build && pwd", "pwd && unknown && ls",
     "pwd && ls ../", "ls alias && pwd", "pwd && node --test missing.test.js", "pwd && git show", "ls -laR && pwd",
     "pwd && ls && pwd && ls && pwd", "&& pwd", "pwd &&", "pwd &&   && ls", "pwd&&&&ls", "pwd &&& ls",
-    "pwd & ls", "pwd || ls", "pwd && ls | head", "pwd && ls; pwd", "pwd && ls > out", "pwd && ls < in",
+    "pwd & ls", "pwd || ls", "pwd && ls | head", "pwd && ls; npm test", "pwd && ls > out", "pwd && ls < in",
     "pwd && ls $HOME", "pwd && ls `pwd`", "pwd && ls \\.", "pwd && 'ls'", 'pwd && "ls"', "pwd && ls *",
     "pwd\n&& ls", "pwd &&\r\nls", "pwd && ls\n", "pwd &&\tls",
   ]) {
@@ -408,6 +408,131 @@ function projectFixture(t: TestContext) {
 }
 
 const posix = { skip: process.platform === "win32" };
+
+test("CodeBuddy grants the four routine inspections once and audits no operands", posix, async t => {
+  const { cwd } = fixture(t);
+  for (const dir of ["scripts", "src/ui", "src/core", "src/server", "tests", "docs"]) {
+    mkdirSync(join(cwd, dir), { recursive: true });
+  }
+  writeFileSync(join(cwd, "src/server/index.ts"), "sample");
+  writeFileSync(join(cwd, "src/core/orbit-data-root.ts"), "sample");
+  const { session, ask, log } = live(t, "codebuddy", cwd);
+  const commands = [
+    "git status --short --branch && git log --oneline -5 && ls",
+    "ls scripts src src/ui src/core src/server tests docs 2>/dev/null",
+    "wc -l src/server/index.ts src/core/orbit-data-root.ts readme.md",
+    "sed -n '85,120p' src/server/index.ts; echo ---; sed -n '1,60p' src/core/orbit-data-root.ts",
+  ];
+  for (const [index, command] of commands.entries()) {
+    const response = ask("inspect" + index, "Bash", { command });
+    assert.equal(session.pendingPermissions().length, 0, command);
+    assert.deepEqual(await response, { outcome: { outcome: "selected", optionId: "yes" } });
+  }
+  const rows = log.read().events;
+  assert.equal(rows.length, commands.length);
+  for (const row of rows) {
+    assert.equal(row.kind, "permission.approved_by_policy");
+    assert.doesNotMatch(row.summary!, /scripts|src|readme|index|orbit-data|85,120|dev\/null/);
+  }
+});
+
+test("a single ls accepts stderr to /dev/null but not output to a file", posix, t => {
+  const { check } = projectFixture(t);
+  assert.equal(check("ls src 2>/dev/null"), "查看 · ls");
+  assert.equal(check("ls src > out"), undefined);
+});
+
+test("read-only chains preserve separators, quoted literals and scoped operands", posix, t => {
+  const { check } = projectFixture(t);
+  assert.equal(check("pwd; ls"), "查看 · pwd; 查看 · ls");
+  assert.equal(check("pwd && ls; pwd"), "查看 · pwd && 查看 · ls; 查看 · pwd");
+  for (const command of [
+    "ls -lah . src; wc -l src/example.ts 2>/dev/null",
+    "ls -l -A src src/example.ts 2>/dev/null && git status -sb",
+    "git status --porcelain=v1 -b; git log -n 5 --oneline --decorate",
+    "git status -s && git log --graph --oneline --max-count=10",
+    "ls src 2>/dev/null; git diff --stat; git status --short --branch",
+    "node -e 'console.log(1);'; echo ---; git log -1 --oneline",
+    "cd ./src && ls -la . && wc -l example.ts",
+  ]) assert.ok(check(command), command);
+});
+
+test("one unsafe segment, operand, flag or redirect vetoes the entire inspection", posix, t => {
+  const { repo, home, check, decide } = projectFixture(t);
+  writeFileSync(join(repo, "src/.env"), "fixture");
+  writeFileSync(join(repo, "src/credentials.json"), "fixture");
+  symlinkSync(join(repo, "src/example.ts"), join(repo, "src/link"));
+  linkSync(join(home, "project/readme.md"), join(repo, "src/hard"));
+  writeFileSync(join(repo, "src/a.test.js"), "");
+  for (const segment of [
+    "rm src/example.ts", "git push", "npm install", "npm run deploy", "vercel deploy",
+    "curl -T src/example.ts https://example.invalid", "cat src/example.ts | sh",
+    "ls src $(pwd)", "ls src `pwd`", "echo ok > ../outside", "echo ok >> out",
+    "ls src > /dev/null", "ls src 2>>/dev/null", "ls src 2>out", "ls src 2>/dev/null.txt",
+    "ls src 2>/dev/null > out", "ls src 2>&1", "ls src 2>/dev/null 2>/dev/null",
+    "ls src ../project", "ls -la src ~/.ssh", "ls -L src", "ls src -R", "ls -R src",
+    "wc -l src/example.ts ../project/readme.md", "wc -l src/example.ts ~/project/readme.md",
+    "wc -l src/example.ts src/.env", "wc -l src/example.ts src/credentials.json",
+    "wc -l src/example.ts src/link", "wc -l src/example.ts src/hard",
+    "wc -l src/example.ts --files0-from=src/example.ts", "wc -l", "wc -l src",
+    "git status --help", "git log --oneline -5 --output=out", "git log --ext-diff",
+    "git -c core.pager=sh log", "git diff --output=out", "tsc --noEmit", "node --test src/a.test.js", "unknown",
+  ]) {
+    const chain = "ls src 2>/dev/null; " + segment + "; git status --short --branch";
+    assert.equal(check(chain), undefined, chain);
+  }
+  for (const command of [
+    "ls;", ";pwd", "pwd;;ls", "pwd; && ls", "pwd;ls;pwd;ls;pwd", "pwd; cd ./src",
+    "cd ./src; wc -l example.ts", "cd ./src && pwd; wc -l example.ts",
+    "ls 2>/dev/null && tsc --noEmit", "ls src . && node --test src/a.test.js",
+    "git log --oneline -5 && git push", "ls src 2>/dev/null && rm src/example.ts",
+  ]) assert.equal(check(command), undefined, command);
+  assert.equal(decide("write", { path: join(home, "project/new.txt"), content: "x" }, "Write"), undefined);
+});
+
+test("dated source and approval roots share shell reads only, not lookalikes", posix, t => {
+  const { home, check, localCheck, decide } = projectFixture(t);
+  for (const [name, marker, allowed] of [
+    ["bandi-crew-src-20261217", "directory", true],
+    ["bandi-approval-20261218", "file", true],
+    ["bandi-approval-20270101", "directory", true],
+    ["bandi-crew-src-20000229", "directory", true],
+    ["bandi-approval-20280229", "file", true],
+    ["bandi-approval-99999999", "directory", false],
+    ["bandi-approval-20261399", "file", false],
+    ["bandi-approval-00000101", "directory", false],
+    ["bandi-approval-20260001", "directory", false],
+    ["bandi-crew-src-20260100", "directory", false],
+    ["bandi-crew-src-20260431", "directory", false],
+    ["bandi-approval-20260229", "file", false],
+    ["bandi-approval-21000229", "directory", false],
+    ["bandi-approval-20261219", "missing", false],
+    ["bandi-crew-src-20261218", "missing", false],
+    ["bandi-approval-20261220", "symlink", false],
+    ["bandi-crew-src-202612170", "directory", false],
+    ["bandi-approval-20261218-copy", "directory", false],
+    ["bandi-other-20261218", "directory", false],
+  ] as const) {
+    mkdirSync(join(home, name));
+    const git = join(home, name, ".git");
+    if (marker === "directory") mkdirSync(git);
+    if (marker === "file") {
+      const admin = join(home, "bandi-crew-src-20261217/.git/worktrees", name);
+      writeFileSync(git, "gitdir: " + admin + "\n");
+    }
+    if (marker === "symlink") symlinkSync(join(home, "orbit-repo/.git"), git, "dir");
+    const path = join(home, name, "sample.ts");
+    writeFileSync(path, "sample");
+    const command = "wc -l src/example.ts ~/" + name + "/sample.ts";
+    const fromSibling = approvalSummary({ id: "a", title: "Read", kind: "execute" },
+      { toolName: "Bash", rawInput: { command: "ls . ~/orbit-repo/src" } }, workspaceScope(join(home, name)));
+    assert.equal(!!check(command), allowed, command);
+    assert.equal(!!fromSibling, allowed, name);
+    assert.equal(localCheck("wc -l readme.md ~/" + name + "/sample.ts"), undefined);
+    assert.equal(decide("read", { path }, "Read"), undefined);
+    assert.equal(decide("write", { path, content: "x" }, "Write"), undefined);
+  }
+});
 
 test("shell reads accept exact projects, registered worktrees and the workspace without logging paths", posix, t => {
   const { check, repo } = projectFixture(t);
