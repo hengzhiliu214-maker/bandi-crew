@@ -75,7 +75,17 @@ function registeredWorktree(home: string, name: string): boolean {
 function knownProject(home: string, name: string): boolean {
   if (name === "orbit-repo") return true;
   if (/^(?:bandi-crew|orbit-bandi-install)(?:-\d{8})?$/.test(name)) return true;
-  if (/^bandi-(?:crew-src|approval)-\d{8}$/.test(name)) return true;
+  const dated = /^bandi-(?:crew-src|approval)-(\d{4})(\d{2})(\d{2})$/.exec(name);
+  if (dated) {
+    const [year, month, day] = dated.slice(1).map(Number);
+    // UTC normalizes out-of-range fields, so require an exact calendar round trip.
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    if (year === 0 || date.getUTCFullYear() !== year
+      || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day) return false;
+    const marker = lstatSync(join(home, name, ".git"), { throwIfNoEntry: false });
+    return !!marker && (marker.isDirectory() || marker.isFile());
+  }
   return registeredWorktree(home, name);
 }
 

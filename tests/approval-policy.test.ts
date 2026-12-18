@@ -436,6 +436,12 @@ test("CodeBuddy grants the four routine inspections once and audits no operands"
   }
 });
 
+test("a single ls accepts stderr to /dev/null but not output to a file", posix, t => {
+  const { check } = projectFixture(t);
+  assert.equal(check("ls src 2>/dev/null"), "查看 · ls");
+  assert.equal(check("ls src > out"), undefined);
+});
+
 test("read-only chains preserve separators, quoted literals and scoped operands", posix, t => {
   const { check } = projectFixture(t);
   assert.equal(check("pwd; ls"), "查看 · pwd; 查看 · ls");
@@ -486,16 +492,40 @@ test("one unsafe segment, operand, flag or redirect vetoes the entire inspection
 
 test("dated source and approval roots share shell reads only, not lookalikes", posix, t => {
   const { home, check, localCheck, decide } = projectFixture(t);
-  const projects = ["bandi-crew-src-20261217", "bandi-approval-20261218", "bandi-approval-20270101"];
-  for (const name of [...projects,
-    "bandi-crew-src-202612170", "bandi-approval-20261218-copy", "bandi-other-20261218"]) {
+  for (const [name, marker, allowed] of [
+    ["bandi-crew-src-20261217", "directory", true],
+    ["bandi-approval-20261218", "file", true],
+    ["bandi-approval-20270101", "directory", true],
+    ["bandi-crew-src-20000229", "directory", true],
+    ["bandi-approval-20280229", "file", true],
+    ["bandi-approval-99999999", "directory", false],
+    ["bandi-approval-20261399", "file", false],
+    ["bandi-approval-00000101", "directory", false],
+    ["bandi-approval-20260001", "directory", false],
+    ["bandi-crew-src-20260100", "directory", false],
+    ["bandi-crew-src-20260431", "directory", false],
+    ["bandi-approval-20260229", "file", false],
+    ["bandi-approval-21000229", "directory", false],
+    ["bandi-approval-20261219", "missing", false],
+    ["bandi-crew-src-20261218", "missing", false],
+    ["bandi-approval-20261220", "symlink", false],
+    ["bandi-crew-src-202612170", "directory", false],
+    ["bandi-approval-20261218-copy", "directory", false],
+    ["bandi-other-20261218", "directory", false],
+  ] as const) {
     mkdirSync(join(home, name));
+    const git = join(home, name, ".git");
+    if (marker === "directory") mkdirSync(git);
+    if (marker === "file") {
+      const admin = join(home, "bandi-crew-src-20261217/.git/worktrees", name);
+      writeFileSync(git, "gitdir: " + admin + "\n");
+    }
+    if (marker === "symlink") symlinkSync(join(home, "orbit-repo/.git"), git, "dir");
     const path = join(home, name, "sample.ts");
     writeFileSync(path, "sample");
     const command = "wc -l src/example.ts ~/" + name + "/sample.ts";
     const fromSibling = approvalSummary({ id: "a", title: "Read", kind: "execute" },
       { toolName: "Bash", rawInput: { command: "ls . ~/orbit-repo/src" } }, workspaceScope(join(home, name)));
-    const allowed = projects.includes(name);
     assert.equal(!!check(command), allowed, command);
     assert.equal(!!fromSibling, allowed, name);
     assert.equal(localCheck("wc -l readme.md ~/" + name + "/sample.ts"), undefined);
