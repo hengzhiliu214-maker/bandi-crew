@@ -1,6 +1,6 @@
 {
   "name": "bandi-crew",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": false,
   "description": "Bandi Crew · 班底队 — your own AI crew. You assign, they deliver with proof.",
   "license": "MIT",
@@ -51,8 +51,8 @@
     "build:all": "tsc --noEmit && vite build && node scripts/build-standalone.mjs --all --package-layout",
     "package:portable": "node scripts/package-portable.mjs",
     "package:npm": "node scripts/assemble-npm-package.mjs",
-    "release:check": "node scripts/verify-release-readiness.mjs v0.1.2",
-    "release:check:strict": "node scripts/verify-release-readiness.mjs v0.1.2 --strict",
+    "release:check": "node scripts/verify-release-readiness.mjs v0.1.3",
+    "release:check:strict": "node scripts/verify-release-readiness.mjs v0.1.3 --strict",
     "smoke:start": "node scripts/smoke-start.mjs",
     "smoke:port-conflict": "node scripts/smoke-port-conflict.mjs",
     "test": "node scripts/run-tests.mjs",

@@ -10,6 +10,14 @@ No notable changes yet.
 
 ---
 
+## Bandi Crew v0.1.3 — 2026-12-18
+
+- **CodeBuddy approvals:** In Ask mode, CodeBuddy can run more read-only checks across eligible Bandi workspaces, including selected `git status` and `git log` options and multi-file `wc -l`. The new dated workspace roots require a valid calendar date and a non-symlink `.git` marker. Each command and path is checked separately.
+- **Setup guide:** Corrected the default approval mode, documented `npm start` and Node.js 22.12.0 or later, and explained how to create a workspace and enable the first seat.
+- **Graphite UI:** Unified running indicators, selection backgrounds and disabled opacity. File and tool labels now use consistent, distinct colors.
+
+---
+
 ## v1.4.0 — 2026-09-14
 
 ### New things you can do

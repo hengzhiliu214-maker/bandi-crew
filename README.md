@@ -5,7 +5,7 @@
 
 **中文**（本页） · [English](#english)
 
-> 早期版本说明：v0.1.2，仓库 https://github.com/hengzhiliu214-maker/bandi-crew ；尚无 npm 包与安装包，从源码启动。凡未确认处均明确标「未确认」。
+> 早期版本说明：v0.1.3，仓库 https://github.com/hengzhiliu214-maker/bandi-crew ；尚无 npm 包与安装包，从源码启动。凡未确认处均明确标「未确认」。
 
 ---
 
@@ -99,7 +99,7 @@
 
 **English** · [中文](#bandi-crew--班底队)
 
-> Early-version note: v0.1.2, repository https://github.com/hengzhiliu214-maker/bandi-crew ; no npm package or installer yet, run from source. Anything unconfirmed is explicitly marked "unconfirmed".
+> Early-version note: v0.1.3, repository https://github.com/hengzhiliu214-maker/bandi-crew ; no npm package or installer yet, run from source. Anything unconfirmed is explicitly marked "unconfirmed".
 
 ## The 30-second version
 
