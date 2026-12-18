@@ -5,7 +5,7 @@
 
 **中文**（本页） · [English](#english)
 
-> 早期版本说明：v0.1.0，仓库 https://github.com/hengzhiliu214-maker/bandi-crew ；尚无 npm 包与安装包，从源码启动。凡未确认处均明确标「未确认」。
+> 早期版本说明：v0.1.2，仓库 https://github.com/hengzhiliu214-maker/bandi-crew ；尚无 npm 包与安装包，从源码启动。凡未确认处均明确标「未确认」。
 
 ---
 
@@ -23,7 +23,7 @@
 
 **现在你需要的基础：**
 
-- 一台电脑，装有 **Node.js 22.12 或更高版本**（22.0–22.11 不够，构建会失败）。
+- 一台电脑，装有 **Node.js 22.12.0 或更高版本**（22.0–22.11 不够，构建会失败）。
 - **今天的源码**：克隆本仓库 `git clone https://github.com/hengzhiliu214-maker/bandi-crew.git`，由懂行的朋友按文末折叠说明启动；尚无 npm 包与安装包（日常开发启动不需要 Bun；若执行完整构建命令 `npm run build`，必须另装 Bun，否则会直接报错退出）。
 - 别用上游命令安装：`npm install -g @kevinforge/orbit` 与 `orbit` 是上游原版 Orbit 的旧安装方式，**不包含班底队的改动**，不要把它当成本版的安装说明。
 - **至少一个**已安装并登录的本机 AI 工具（下面表格里的「本地工具」）；六个席位不用全装，首日推荐先试已有实测的 OpenAI Codex。
@@ -41,10 +41,10 @@
 
 ## 第一天剧本（5 步，大白话）
 
-**发第一条任务前先做这一步：** 新浏览器首次打开时，审批模式默认是「**完全批准**」——AI 可以不先问你直接动手。请先在界面上手动切到「**向我审批**」。
+**首次打开：** 新浏览器的审批模式默认为「**向我审批**」。
 
 1. **打开。** 按文末折叠说明启动，浏览器访问 `http://localhost:4317`。
-2. **安家。** 选一个本机文件夹当工作区；给 AI 助手（席位）起名字，挑它用哪个已登录的本地工具（只建一个也行，多个可以分工）。
+2. **安家。** 点击「工作区」旁的 `+`（新建工作区），在系统目录选择器中选好本机文件夹，再在「选择数字员工团队」里选团队模板。工作区建好并启用至少一个席位后，输入框才可用。选了空白模板，就先添加并启用一个席位。
 3. **派活。** 在会话里写 `@席位名: 要它做的事`，比如 `@写作助手: 把这三个选题各写一段 100 字开头，标出出处`。
 4. **盯活。** 看右边的「现在」面板：谁在跑、谁在排队、谁卡住了、谁在等你审批或补充信息。（该面板今天只读展示。）
 5. **验活、拍板。** 直接打开工作区里新生成或改动的文件，对照产出记录决定收工还是再追问；也可以让另一个席位复核。今天在浏览器里能走完的就是这一闭环——派活、看「现在」面板、核对产出的本地文件并决定是否再派一轮。
@@ -53,8 +53,7 @@
 
 ## 已知限制（诚实一句）
 
-- 这是早期版本：要从命令行起步（Node.js 22.12+ 加自备已登录的本地工具），完整构建另需 Bun。
-- 新浏览器默认「完全批准」，发任务前必须手动切到「向我审批」。
+- 这是早期版本：要从命令行起步（Node.js 22.12.0+ 加自备已登录的本地工具），完整构建另需 Bun。
 - 还没有 npm 包与安装包；从本仓库源码启动。数据目录仍为 `~/.orbit`（见下）。
 - 签收与裁定没有界面按钮，只支持本机接口；「现在」面板只读；面板里部分裁定提示仍写着开发代号「Muse」，实际拍板人是你自己。
 - 换会话带上下文（检查点）要手动生成；本地服务只绑本机且接口没有账号鉴权，别暴露到公网。
@@ -66,8 +65,8 @@
 <details>
 <summary><strong>给帮你装机的朋友看：安装命令、版本要求与接口说明</strong>（非程序员可跳过）</summary>
 
-- **Node.js 要求 ≥ 22.12.0**（构建链 Vite 8.1.3 要求；22.0–22.11 会失败）。
-- **启动（仅需前端构建，不需要 Bun）**：在源码根目录依次执行 `npm ci`、`npx vite build`、`npm run dev`，然后打开 `http://localhost:4317`。
+- **Node.js 要求 ≥ 22.12.0**。
+- **安装并启动**：在源码根目录运行 `npm start`。脚本会自动执行 `npm ci` 安装依赖、构建网页并启动服务，无需 Bun。打开终端显示的本机地址（默认 `http://localhost:4317`）。
 - **完整构建 `npm run build` 另需 Bun**：该命令会执行 `tsc --noEmit && vite build && node scripts/build-standalone.mjs`；未安装 `bun` 时脚本会打印错误并 `process.exit(1)`。日常开发启动可不用它。
 - **不要使用**上游 `npm install -g @kevinforge/orbit` / `orbit` 命令：那是上游原版 Orbit（`b6ec17d` / v1.4.0），不含本版 92 个衍生提交的改动。
 - **席位与本地工具**：供非程序员阅读的「席位」指 AI 助手；一个席位绑定一个已登录的本地工具（运行时）。具体安装要点：
@@ -100,7 +99,7 @@
 
 **English** · [中文](#bandi-crew--班底队)
 
-> Early-version note: v0.1.0, repository https://github.com/hengzhiliu214-maker/bandi-crew ; no npm package or installer yet, run from source. Anything unconfirmed is explicitly marked "unconfirmed".
+> Early-version note: v0.1.2, repository https://github.com/hengzhiliu214-maker/bandi-crew ; no npm package or installer yet, run from source. Anything unconfirmed is explicitly marked "unconfirmed".
 
 ## The 30-second version
 
@@ -116,7 +115,7 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 
 **What you need today:**
 
-- A computer with **Node.js 22.12 or newer** (22.0–22.11 is not enough; the build fails).
+- A computer with **Node.js 22.12.0 or newer** (22.0–22.11 is not enough; the build fails).
 - **Today's source**: clone this repository, `git clone https://github.com/hengzhiliu214-maker/bandi-crew.git`, and have a tech-savvy friend start it with the folded notes at the end; there is no npm package or installer yet (normal development start does not need Bun; running the full build command `npm run build` requires Bun separately installed, otherwise it exits with an error).
 - Don't install via the upstream command: `npm install -g @kevinforge/orbit` and `orbit` are upstream Orbit's old install route and **do not include Bandi Crew's changes** — don't treat them as this version's install guide.
 - **At least one** locally installed and logged-in AI tool (the "local tool" column below); you don't need all six seats. On day one, start with OpenAI Codex, which has real test evidence.
@@ -134,10 +133,10 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 
 ## Day-one script (5 steps, plain words)
 
-**Before your first task:** on a new browser the approval mode defaults to **"Full access"** — the AI can act without asking you first. Manually switch it to **"Ask me"** before assigning anything.
+**On first launch:** The default approval mode in a new browser is **“Ask me”**.
 
 1. **Open.** Start it with the folded notes at the end and visit `http://localhost:4317`.
-2. **Make a home.** Pick a local folder as your workspace; name your AI helpers (seats) and choose which logged-in local tool each uses (one seat is fine; several can split the work).
+2. **Set up your workspace.** Click `+` next to Workspaces, pick a local folder in the system folder picker, then choose a team template. The message box becomes available once the workspace has at least one enabled seat. If you choose a blank template, add and enable a seat first.
 3. **Assign.** In the conversation write `@SeatName: what you want done` — e.g. `@Writer: draft a 100-word opening for each of these three topics and cite sources`.
 4. **Watch.** Look at the Now panel on the right: who is running, queued, stuck, or waiting for your approval or input. (Today the panel is read-only.)
 5. **Check and decide.** Open the new or changed files in the workspace yourself and compare them with the output records to decide whether to wrap up or ask for more; you can also have another seat review. That is the full loop available in the browser today — assign, watch the Now panel, check the local files produced and decide whether to go another round.
@@ -146,8 +145,7 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 
 ## Known limitations (one honest sentence)
 
-- This is an early version: it starts from the command line (Node.js 22.12+ plus your own logged-in local tool), and the full build also needs Bun.
-- A new browser defaults to "Full access"; switch it to "Ask me" before assigning tasks.
+- This is an early version: it starts from the command line (Node.js 22.12.0+ plus your own logged-in local tool), and the full build also needs Bun.
 - There is no npm package or installer yet; run from this repository's source. The data directory is still `~/.orbit` (see below).
 - Acknowledgement and decisions have no UI buttons and only work through local endpoints; the Now panel is read-only; some panel hints still show the development codename "Muse" as decision maker — the actual decision maker is you.
 - Carrying context into a new conversation (checkpoints) is manual; the local service binds to loopback only with no account auth on its API — keep it off public networks.
@@ -159,8 +157,8 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 <details>
 <summary><strong>For the friend helping with setup: install commands, version requirements and API notes</strong> (non-programmers can skip)</summary>
 
-- **Node.js ≥ 22.12.0** (required by the Vite 8.1.3 build chain; 22.0–22.11 fails).
-- **Start (frontend build only, no Bun needed)**: in the source root run `npm ci`, `npx vite build`, `npm run dev`, then open `http://localhost:4317`.
+- **Node.js ≥ 22.12.0**.
+- **Install and start**: run `npm start` in the repository root. It installs dependencies with `npm ci`, builds the UI and starts the server without Bun. Open the local URL shown in the terminal (default: `http://localhost:4317`).
 - **Full build `npm run build` needs Bun separately**: it runs `tsc --noEmit && vite build && node scripts/build-standalone.mjs`; without `bun` installed the script prints an error and calls `process.exit(1)`. Normal development start doesn't need it.
 - **Do not use** upstream `npm install -g @kevinforge/orbit` / `orbit`: that is upstream Orbit (`b6ec17d` / v1.4.0) and does not include this version's 92 derivative commits.
 - **Seats and local tools**: for non-programmers, a "seat" is an AI helper; each seat binds one logged-in local tool (runtime). Install notes:

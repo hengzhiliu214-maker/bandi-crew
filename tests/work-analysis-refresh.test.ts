@@ -25,7 +25,7 @@ test("timeline uses distinct colors for running, completed, and empty track stat
     "utf8",
   );
   assert.match(styles, /\.taskTimelineTrack\s*\{[^}]*background: var\(--bg-surface\)/s);
-  assert.match(styles, /\.taskTimelineBar\.running\s*\{[^}]*background: var\(--warning\)/s);
+  assert.match(styles, /\.taskTimelineBar\.running\s*\{[^}]*background: var\(--running\)/s);
   assert.match(styles, /\.taskTimelineBar\.completed\s*\{[^}]*background: var\(--success\)/s);
 });
 
@@ -35,7 +35,8 @@ test("collaboration insights keeps employee names left aligned and uses a distin
     "utf8",
   );
   assert.match(styles, /\.compactAgents \.agentButton\.statusHidden\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/s);
-  assert.match(styles, /\.taskStatusLabel\.running\s*\{[^}]*color: var\(--warning\)/s);
+  assert.match(styles, /\.taskStatusLabel\.running\s*\{[^}]*color: var\(--running\)/s);
+  assert.match(styles, /\.taskStatusLabel\.cancelling\s*\{[^}]*color: var\(--warning\)/s);
 });
 
 test("work analysis is renamed and does not label parallel timelines", () => {

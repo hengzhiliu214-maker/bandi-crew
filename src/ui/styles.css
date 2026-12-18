@@ -13,6 +13,9 @@
   --seat-workbuddy: #337b54;
   --seat-dsh: #786390;
   --seat-codebuddy: #456f89;
+  --tone-file: color-mix(in srgb, var(--link), var(--success));
+  --tone-tool: color-mix(in srgb, var(--link) 60%, var(--error));
+  --disabled-opacity: 0.55;
   --running: #2365b0;
   --link: #235fa4;
   --selection: #e8f1ff;
@@ -127,7 +130,7 @@ button {
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--disabled-opacity);
 }
 
 button:active:not(:disabled) {
@@ -385,7 +388,7 @@ button:active:not(:disabled) {
 
 .agentRunningLabel {
   font-size: 10px;
-  color: var(--accent);
+  color: var(--running);
   font-weight: 600;
   background: rgba(18, 23, 33, 0.1);
   padding: 1px 6px;
@@ -396,13 +399,13 @@ button:active:not(:disabled) {
 /* Running agent highlight */
 .agentRunning {
   background: rgba(18, 23, 33, 0.06);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--running);
   transition: background 0.25s var(--ease-out), border-left-color 0.25s var(--ease-out);
 }
 
 /* Runtime missing agent */
 .agentRuntimeMissing {
-  opacity: 0.75;
+  opacity: var(--disabled-opacity);
 }
 
 /* ── Status Dot ────────────────────────────────────────────── */
@@ -424,7 +427,7 @@ button:active:not(:disabled) {
 
 .statusDot.running,
 .statusDot.starting {
-  background: var(--warning);
+  background: var(--running);
   box-shadow: 0 0 0 3px rgba(18, 23, 33, 0.12);
   animation: statusPulse 2s ease-in-out infinite;
 }
@@ -519,14 +522,14 @@ button:active:not(:disabled) {
 
 .agentStatusPill.running,
 .agentStatusPill.starting {
-  border-color: var(--warning-border);
-  color: var(--warning);
-  background: var(--warning-subtle);
+  border-color: var(--border);
+  color: var(--running);
+  background: var(--selection);
 }
 
 .agentStatusPill.running::before,
 .agentStatusPill.starting::before {
-  background: var(--warning);
+  background: var(--running);
   animation: statusPulse 2s ease-in-out infinite;
 }
 
@@ -948,7 +951,7 @@ button:active:not(:disabled) {
 
 .loadOlderMessagesBtn:disabled {
   cursor: wait;
-  opacity: 0.7;
+  opacity: var(--disabled-opacity);
 }
 
 .scrollToBottomHint {
@@ -1244,7 +1247,7 @@ button:active:not(:disabled) {
 .messageMeta .durationRunning {
   padding: 0;
   background: none;
-  color: var(--warning);
+  color: var(--running);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   animation: pulseOpacity 2s ease-in-out infinite;
@@ -1325,7 +1328,7 @@ button:active:not(:disabled) {
 }
 
 .cancelRunBtn:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -1652,7 +1655,7 @@ button:active:not(:disabled) {
 }
 
 .processToolList li.running .processToolStatus {
-  background: var(--accent);
+  background: var(--running);
 }
 
 .processToolList li.completed .processToolStatus {
@@ -1914,7 +1917,7 @@ button:active:not(:disabled) {
 /* 本地路径入口（issue #143）：虚线下划线区分于外部链接，点击由消息区
    事件委托转发到 /api/local-path/reveal。 */
 .markdown .localPathLink {
-  color: var(--seat-antigravity);
+  color: var(--tone-file);
   cursor: pointer;
   border-bottom: 1px dashed currentColor;
   overflow-wrap: anywhere;
@@ -2021,7 +2024,7 @@ button:active:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 2px 7px;
-  color: var(--seat-dsh);
+  color: var(--tone-tool);
   background: var(--bg-muted);
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -2398,7 +2401,7 @@ button:active:not(:disabled) {
 }
 
 .permissionApprovalActions button:disabled {
-  opacity: 0.55;
+  opacity: var(--disabled-opacity);
   cursor: wait;
 }
 
@@ -2576,7 +2579,7 @@ button:active:not(:disabled) {
 }
 
 .interruptBtn:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -2689,7 +2692,7 @@ button:active:not(:disabled) {
 
 .mentionDot.running,
 .mentionDot.starting {
-  background: var(--warning);
+  background: var(--running);
 }
 
 .mentionDot.error,
@@ -3678,7 +3681,7 @@ button:active:not(:disabled) {
 
 .sidebarUtilityBtn:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--disabled-opacity);
 }
 
 /* ── Work analysis ───────────────────────────────────────── */
@@ -3758,7 +3761,7 @@ button:active:not(:disabled) {
 
 .analysisRefreshBtn:disabled {
   cursor: wait;
-  opacity: 0.7;
+  opacity: var(--disabled-opacity);
 }
 
 .analysisRange select {
@@ -4039,8 +4042,8 @@ button:active:not(:disabled) {
 }
 
 .taskStatus.running {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
+  background: var(--running);
+  box-shadow: 0 0 0 3px var(--selection);
 }
 
 .taskIdentity,
@@ -4133,8 +4136,8 @@ button:active:not(:disabled) {
 }
 
 .taskStatusLabel.running {
-  background: var(--warning-subtle);
-  color: var(--warning);
+  background: var(--selection);
+  color: var(--running);
 }
 
 .taskChevron {
@@ -4215,7 +4218,7 @@ button:active:not(:disabled) {
 }
 
 .taskTimelineBar.running {
-  background: var(--warning);
+  background: var(--running);
 }
 
 .taskTimelineBar.queued {
@@ -4491,7 +4494,7 @@ button:active:not(:disabled) {
 }
 
 .configCardDisabled {
-  opacity: 0.55;
+  opacity: var(--disabled-opacity);
 }
 
 .configCardHeader {
@@ -4755,7 +4758,7 @@ button:active:not(:disabled) {
 
 .pillBtnWrapperDisabled .pillBtn {
   cursor: not-allowed;
-  opacity: 0.55;
+  opacity: var(--disabled-opacity);
 }
 
 .pillMissing {
@@ -4907,7 +4910,7 @@ button:active:not(:disabled) {
 
 .modelRefreshBtn:disabled {
   cursor: wait;
-  opacity: 0.6;
+  opacity: var(--disabled-opacity);
 }
 
 .runtimeRefreshBtn:hover:not(:disabled) {
@@ -4917,7 +4920,7 @@ button:active:not(:disabled) {
 
 .runtimeRefreshBtn:disabled {
   cursor: wait;
-  opacity: 0.65;
+  opacity: var(--disabled-opacity);
 }
 
 .runtimeSetupBanner {
@@ -5198,7 +5201,7 @@ button:active:not(:disabled) {
 }
 
 .modalFooter button.dangerButton:disabled {
-  opacity: 0.6;
+  opacity: var(--disabled-opacity);
   cursor: wait;
 }
 
@@ -5481,7 +5484,7 @@ button:active:not(:disabled) {
 }
 
 .contextItem:disabled {
-  opacity: 0.5;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -5820,7 +5823,7 @@ button:active:not(:disabled) {
 
 .messageAttachmentFileIcon {
   flex-shrink: 0;
-  color: var(--seat-antigravity);
+  color: var(--tone-file);
 }
 
 .messageAttachmentFileName {
@@ -5869,7 +5872,7 @@ button:active:not(:disabled) {
 }
 
 .attachmentControlTrigger:disabled {
-  opacity: 0.45;
+  opacity: var(--disabled-opacity);
   cursor: not-allowed;
 }
 
@@ -5903,7 +5906,7 @@ button:active:not(:disabled) {
   white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--seat-antigravity);
+  color: var(--tone-file);
 }
 
 .attachmentFileChipMeta {
@@ -6310,7 +6313,10 @@ button:active:not(:disabled) {
     border-left: 2px solid var(--border-light);
   }
 
-  .message.agent:has(.statusPill.running),
+  .message.agent:has(.statusPill.running) {
+    border-left-color: var(--running);
+  }
+
   .message.agent:has(.statusPill.queued) {
     border-left-color: var(--warning);
   }
@@ -7446,7 +7452,7 @@ button:active:not(:disabled) {
 
 .graphNodeCard[data-mark="instruction"] { --mark: var(--link); }
 .graphNodeCard[data-mark="conclusion"] { --mark: var(--success); }
-.graphNodeCard[data-mark="tool"] { --mark: var(--seat-dsh); }
+.graphNodeCard[data-mark="tool"] { --mark: var(--tone-tool); }
 .graphNodeCard[data-mark="approval"] { --mark: var(--warning); }
 .graphNodeCard.status-running .graphNodeMeta span:first-child { color: var(--running); }
 .graphNodeCard.status-completed .graphNodeMeta span:first-child { color: var(--success); }
@@ -8088,7 +8094,7 @@ button:active:not(:disabled) {
 }
 
 .nowStatusDot.tool {
-  background: var(--seat-dsh);
+  background: var(--tone-tool);
   box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 
@@ -8809,7 +8815,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 }
 .workspaceStack .workspaceTreeRow.active { background: var(--workspace-selection); }
 .workspaceStack .conversationRow.active {
-  box-shadow: inset 3px 0 var(--seat-codex);
+  box-shadow: inset 3px 0 var(--link);
   background: var(--selection);
   color: var(--text-primary);
 }
@@ -8938,7 +8944,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
   color: var(--text-muted);
   border: 0;
   box-shadow: none;
-  opacity: 1;
+  opacity: var(--disabled-opacity);
 }
 .composerActions button[type="submit"]:enabled,
 .modalFooter button:last-child:not(.dangerButton), .permissionAllowBtn {
@@ -8975,7 +8981,7 @@ button:focus-visible, select:focus-visible, summary:focus-visible {
 .nowPanel .nowBoundaryNote { font-size: 12px; border: 0; background: transparent; padding: 2px 0; }
 .nowPanel .unknownNote, .nowPanel .nowOutcomeBadge.tone-muted, .nowPanel .nowPhaseBadge.tone-muted { color: var(--text-muted); }
 .nowPanel .nowSeatName { max-width: 164px; color: var(--seat, var(--text-primary)); }
-.nowPanel .nowToolBadge.active, .nowPanel .nowPhaseBadge.tone-tool { color: var(--seat-dsh); }
+.nowPanel .nowToolBadge.active, .nowPanel .nowPhaseBadge.tone-tool { color: var(--tone-tool); }
 .nowPanel .nowLocateBtn { color: var(--link); }
 .nowPanelScroll { padding: 0 16px 18px; gap: 0; }
 .nowSection { margin-top: 18px; }
