@@ -75,6 +75,7 @@ function registeredWorktree(home: string, name: string): boolean {
 function knownProject(home: string, name: string): boolean {
   if (name === "orbit-repo") return true;
   if (/^(?:bandi-crew|orbit-bandi-install)(?:-\d{8})?$/.test(name)) return true;
+  if (/^bandi-(?:crew-src|approval)-\d{8}$/.test(name)) return true;
   return registeredWorktree(home, name);
 }
 
@@ -128,61 +129,88 @@ function shellReadScope(cwd: string, local: Scope["accepts"]): Scope {
 function commandSummary(command: string, scope: Scope): string | undefined {
   if (command.length > 2048 || /[^ -~]/.test(command)) return;
   const maxCommands = 4;
-  const parts = command.split("&&", maxCommands + 1);
-  if (parts.length > maxCommands || !scope.accepts(".", "list")) return;
+  const parts: string[] = [];
+  const separators: string[] = [];
+  let start = 0;
+  // Keep literal semicolons in the existing quoted node forms. Each segment
+  // must still match a complete grammar, including all its original quotes.
+  for (const match of command.matchAll(/'[^']*'|"[^"]*"|&&|;/g)) {
+    if (match[0] !== "&&" && match[0] !== ";") continue;
+    parts.push(command.slice(start, match.index));
+    if (parts.length >= maxCommands) return;
+    separators.push(match[0]);
+    start = match.index + match[0].length;
+  }
+  parts.push(command.slice(start));
+  if (!scope.accepts(".", "list")) return;
 
   const commands = parts.map(part => parts.length === 1 ? part : part.trim());
+  const andOnly = !separators.includes(";");
   // Retain the original exact direct checks, but never compose arbitrary test
   // code or a compiler with the new grammar or a different working directory.
-  const legacy = commands.map(cmd => /^[a-zA-Z0-9_./ -]+$/.test(cmd) && singleCommandSummary(cmd, scope));
-  if (legacy.every(Boolean)) return legacy.join(" && ");
+  if (andOnly) {
+    const legacy = commands.map(cmd => /^[a-zA-Z0-9_./ -]+$/.test(cmd) && singleCommandSummary(cmd, scope));
+    if (legacy.every(Boolean)) return legacy.join(" && ");
+  }
   if (process.platform === "win32") return; // POSIX quoting only
 
   const summaries: string[] = [];
   let here = scope.shellReads ?? scope;
   for (const [index, cmd] of commands.entries()) {
-    // One leading cd only. Bare relative names depend on the shell's CDPATH.
+    if (index) summaries.push(separators[index - 1] === ";" ? "; " : " && ");
+    // A semicolon could resume in the original directory after a failed cd.
     const cd = /^cd (\.|(?:\.\/|~?\/)[a-zA-Z0-9_./-]+)$/.exec(cmd);
-    if (cd && !index && commands.length > 1) {
+    if (cd && andOnly && !index && commands.length > 1) {
       const child = here.descend?.(cd[1]);
       if (!child || !child.accepts(".", "list")) return;
       here = child;
       summaries.push("查看 · cd");
       continue;
     }
-    const summary = readOnlySummary(cmd, here);
+    const summary = readOnlySummary(cmd.replace(/ 2>\/dev\/null$/, ""), here);
     if (!summary) return;
     summaries.push(summary);
   }
-  return summaries.join(" && ");
+  return summaries.join("");
 }
 
 // Complete, anchored forms only. No shell unquoting, interpolation or JS
 // evaluation. Paths cannot become options, patterns cannot become scripts.
 function readOnlySummary(cmd: string, scope: Scope): string | undefined {
   if (/^git rev-parse (?:--short )?HEAD$/.test(cmd)) return "查看 · " + cmd;
+  if (/^git status(?: (?:-[sb]{1,2}|--short|--branch|--porcelain(?:=v[12])?|--untracked-files=(?:no|normal|all)))*$/.test(cmd)) return "查看 · git status";
+  if (/^git log(?: (?:--oneline|--graph|--decorate|--no-decorate|--all|(?:-|-n ?|--max-count=)[1-9]\d{0,3}))*$/.test(cmd)) return "查看 · git log";
   const basic = basicRead(cmd, scope);
   if (basic) return basic;
+  const ls = /^ls(?: -[aAlhd1trSF]+)*(?: (.+))?$/.exec(cmd);
+  const wc = /^wc -l (.+)$/.exec(cmd);
+  if (ls || wc) {
+    const paths = (ls?.[1] ?? wc?.[1])?.split(" ") ?? [];
+    for (const path of paths) {
+      if (!/^(?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*$/.test(path)) return;
+      if (ls && scope.accepts(path, "list")) continue;
+      if (!scope.accepts(path, "read")) return;
+    }
+    return ls ? "查看 · ls" : "查看 · wc -l";
+  }
   const grep = /^grep(?: -[niF]{1,3})? (?:[a-zA-Z0-9_./]+|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+") ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
   if (grep && scope.accepts(grep[1], "read") && !/^grep(?: -[niF]{1,3})? ['"]-/.test(cmd)) return "查看 · grep";
   const sed = /^sed -n (['"]?)[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1 ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(cmd);
   if (sed && scope.accepts(sed[2], "read")) return "查看 · sed";
-  if (/^echo (?:[a-zA-Z0-9_./][a-zA-Z0-9_./ -]*|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+")$/.test(cmd)) return "查看 · echo";
+  if (cmd === "echo ---" || /^echo (?:[a-zA-Z0-9_./][a-zA-Z0-9_./ -]*|'[a-zA-Z0-9_./ -]+'|"[a-zA-Z0-9_./ -]+")$/.test(cmd)) return "查看 · echo";
   if (/^node -e (?:'console\.log\("(?:[a-zA-Z0-9_./ -]*)"\);?'|"console\.log\('[a-zA-Z0-9_./ -]*'\);?"|(['"])console\.log\((?:\d{1,12}|process\.version|process\.cwd\(\))\);?\1)$/.test(cmd)) return "查看 · node 打印";
   const read = /^node -e 'console\.log\(require\("(?:node:)?fs"\)\.readFileSync\("([a-zA-Z0-9_./][a-zA-Z0-9_./-]*)", ?"utf8"\)\);?'$/.exec(cmd);
   if (read && scope.accepts(read[1], "read")) return "查看 · node 读取";
 }
 
 function basicRead(command: string, scope: Scope): string | undefined {
-  if (["pwd", "ls", "ls -l", "ls -la"].includes(command)) return "查看 · " + command;
+  if (["pwd", "ls", "ls -l", "ls -la", "git status", "git status --short", "git status -sb",
+    "git diff --stat", "git diff --check", "git log -1 --oneline"].includes(command)) return "查看 · " + command;
   const file = /^(cat|head|tail|ls) ((?:~\/)?[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)$/.exec(command);
   if (file && scope.accepts(file[2], file[1] === "ls" ? "list" : "read")) return "查看 · " + file[1];
 }
 
 function singleCommandSummary(command: string, scope: Scope): string | undefined {
-  if (["git status", "git status --short", "git status -sb", "git diff --stat", "git diff --check", "git log -1 --oneline"].includes(command)) {
-    return "查看 · " + command;
-  }
   const basic = basicRead(command, scope);
   if (basic) return basic;
   // No package scripts, discovery, loaders, globs or extra argv. Never log the path.
