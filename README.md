@@ -24,9 +24,12 @@
 **现在你需要的基础：**
 
 - 一台电脑，装有 **Node.js 22.12.0 或更高版本**（22.0–22.11 不够，构建会失败）。
+- **git**：拉源码要用它。Windows 装 Git for Windows 后用「Git Bash」或 PowerShell，Mac 用「终端」。
 - **今天的源码**：克隆本仓库 `git clone https://github.com/hengzhiliu214-maker/bandi-crew.git`，由懂行的朋友按文末折叠说明启动；尚无 npm 包与安装包（日常开发启动不需要 Bun；若执行完整构建命令 `npm run build`，必须另装 Bun，否则会直接报错退出）。
 - 别用上游命令安装：`npm install -g @kevinforge/orbit` 与 `orbit` 是上游原版 Orbit 的旧安装方式，**不包含班底队的改动**，不要把它当成本版的安装说明。
 - **至少一个**已安装并登录的本机 AI 工具（下面表格里的「本地工具」）；六个席位不用全装，首日推荐先试已有实测的 OpenAI Codex。
+
+**第一次 `npm start` 会先联网装依赖，通常要等几分钟。** 这一步由脚本自动执行（`npm ci`），屏幕上只有 npm 自己的滚动输出，**没有进度条，看起来很像卡住了，其实是正常的**：别关窗口、别重复敲命令，等它自己跑完；网络慢时会更久。装完之后才构建网页、启动服务，最后打印出本机地址才算成功。
 
 **席位 = 你的 AI 助手；本地工具 = 它在后台实际干活的引擎。** 每个席位用你自己的账号；Bandi Crew 不替你登录、不额外保存密码。额度页会借用本机已有的登录状态联网查询余额，查不到会标「需登录 / 未配置」，不当作 0。腾讯积分额度需要本机配置过 dsh 凭据才能查到。
 
@@ -45,9 +48,19 @@
 
 1. **打开。** 按文末折叠说明启动，浏览器访问 `http://localhost:4317`。
 2. **安家。** 点击「工作区」旁的 `+`（新建工作区），在系统目录选择器中选好本机文件夹，再在「选择数字员工团队」里选团队模板。工作区建好并启用至少一个席位后，输入框才可用。选了空白模板，就先添加并启用一个席位。
-3. **派活。** 在会话里写 `@席位名: 要它做的事`，比如 `@写作助手: 把这三个选题各写一段 100 字开头，标出出处`。
-4. **盯活。** 看右边的「现在」面板：谁在跑、谁在排队、谁卡住了、谁在等你审批或补充信息。（该面板今天只读展示。）
+3. **派活。** 在会话里写 `@席位名: 要它做的事`。席位名照抄界面上显示的名字，**名字后面必须带一个冒号**，推荐用英文半角 `:`（本版也认中文全角「：」，但漏掉冒号就只是普通提及，不会派活）。选「软件开发团队」模板时，席位名是 `Codex`、`CodeBuddy`、`DeepSeek-Harness`，例如 `@Codex: 在工作区里新建 notes/today.md，写三句话总结这个项目`。
+4. **盯活。** 看右边的「现在」面板：谁在跑、谁在排队、谁卡住了、谁在等你审批或补充信息。（该面板今天只读展示。）**「卡住」不等于程序坏了**：超过 5 分钟没有新进展就会标「卡住」，**其中包含「正在等你审批」的时间**——看到「卡住」先回会话看是不是有请求在等你点允许。
 5. **验活、拍板。** 直接打开工作区里新生成或改动的文件，对照产出记录决定收工还是再追问；也可以让另一个席位复核。今天在浏览器里能走完的就是这一闭环——派活、看「现在」面板、核对产出的本地文件并决定是否再派一轮。
+
+### 如果有席位在等你审批（必读）
+
+审批模式默认是「向我审批」：席位要做敏感操作（装软件、删文件、改工作区以外的文件、联网上传等）前会停下来问你。目前只有 CodeBuddy 席位上，一部分「只读 / 工作区内读写」的操作会按策略自动放行并记进审计记录，所以你会遇到「有时候不问就跑了、有时候停下来等你」——这不是出错。
+
+- **在哪里点：** 请求出现在**会话底部、输入框上方**的一条「XX 请求批准」，带「拒绝」「允许一次」两个按钮。右侧「现在」面板**只显示「等你审批 N 项」计数，不能在那里批准**，必须切回会话里点。
+- **不点会怎样：** 等待上限 **30 分钟**。超时按**拒绝**处理，这一单中止、不会自动重试，会话里留下「审批请求已过期」；任务可能停在半路，需要你重新派。
+- **看到「卡住」时：** 5 分钟无进展就标「卡住」，等审批也算无进展。先回会话找「请求批准」，点完它会继续跑。
+- **不想被打断：** 可在输入框上方的盾牌下拉里改成「完全批准」（界面说明：自动批准员工权限范围内的操作），但那意味着它不再逐条问你；这个偏好只存在当前浏览器（localStorage），换浏览器、换端口或清缓存后会回到「向我审批」。
+- **别把 API Key、密码写进派活句子里。** 在「向我审批」下，涉及凭据的操作不会被策略自动放行，一定会停下来问你。
 
 **今天浏览器里还做不到的：**「待裁定卡」的建卡、签收与裁定目前没有浏览器按钮，只有懂行的朋友通过本机接口才能操作；「现在」面板只负责展示收到的卡。**底线：** 签收只表示「我看到了」，不等于放行；不裁定，这个阶段不会自动续派下一轮，但不会打断正在跑的任务。
 
@@ -65,8 +78,9 @@
 <details>
 <summary><strong>给帮你装机的朋友看：安装命令、版本要求与接口说明</strong>（非程序员可跳过）</summary>
 
-- **Node.js 要求 ≥ 22.12.0**。
+- **Node.js 要求 ≥ 22.12.0**，并且需要 **git**（`git clone` 拉源码用）。
 - **安装并启动**：在源码根目录运行 `npm start`。脚本会自动执行 `npm ci` 安装依赖、构建网页并启动服务，无需 Bun。打开终端显示的本机地址（默认 `http://localhost:4317`）。
+- **首次 `npm ci` 要联网、约几分钟**：期间只有 npm 自身的滚动输出，没有进度提示，慢网下看起来像卡住，属正常；不要关窗口或重复执行。失败时按脚本打印的提示检查 registry、网络与磁盘空间后重跑 `npm start`。
 - **完整构建 `npm run build` 另需 Bun**：该命令会执行 `tsc --noEmit && vite build && node scripts/build-standalone.mjs`；未安装 `bun` 时脚本会打印错误并 `process.exit(1)`。日常开发启动可不用它。
 - **不要使用**上游 `npm install -g @kevinforge/orbit` / `orbit` 命令：那是上游原版 Orbit（`b6ec17d` / v1.4.0），不含本版 92 个衍生提交的改动。
 - **席位与本地工具**：供非程序员阅读的「席位」指 AI 助手；一个席位绑定一个已登录的本地工具（运行时）。具体安装要点：
@@ -116,9 +130,12 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 **What you need today:**
 
 - A computer with **Node.js 22.12.0 or newer** (22.0–22.11 is not enough; the build fails).
+- **git**: you need it to clone the source. On Windows install Git for Windows and use "Git Bash" or PowerShell; on Mac use Terminal.
 - **Today's source**: clone this repository, `git clone https://github.com/hengzhiliu214-maker/bandi-crew.git`, and have a tech-savvy friend start it with the folded notes at the end; there is no npm package or installer yet (normal development start does not need Bun; running the full build command `npm run build` requires Bun separately installed, otherwise it exits with an error).
 - Don't install via the upstream command: `npm install -g @kevinforge/orbit` and `orbit` are upstream Orbit's old install route and **do not include Bandi Crew's changes** — don't treat them as this version's install guide.
 - **At least one** locally installed and logged-in AI tool (the "local tool" column below); you don't need all six seats. On day one, start with OpenAI Codex, which has real test evidence.
+
+**The first `npm start` installs dependencies from the network and usually takes a few minutes.** The script runs `npm ci` for you; the screen only shows npm's own scrolling output with **no progress bar, so it looks stuck when it is not**: don't close the window and don't re-run the command — wait for it. A slow network takes longer. Only after that does it build the UI, start the server and print the local address.
 
 **A seat = your AI helper; a local tool = the engine that actually does the work behind it.** Each seat uses your own account; Bandi Crew never logs in for you or stores extra passwords. The Quota tab borrows existing local login state to query balances online; anything missing is marked "needs login / not configured", never treated as zero. Tencent credit balance can only be read if the local machine has dsh credentials configured.
 
@@ -137,9 +154,19 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 
 1. **Open.** Start it with the folded notes at the end and visit `http://localhost:4317`.
 2. **Set up your workspace.** Click `+` next to Workspaces, pick a local folder in the system folder picker, then choose a team template. The message box becomes available once the workspace has at least one enabled seat. If you choose a blank template, add and enable a seat first.
-3. **Assign.** In the conversation write `@SeatName: what you want done` — e.g. `@Writer: draft a 100-word opening for each of these three topics and cite sources`.
-4. **Watch.** Look at the Now panel on the right: who is running, queued, stuck, or waiting for your approval or input. (Today the panel is read-only.)
+3. **Assign.** In the conversation write `@SeatName: what you want done`. Copy the seat name exactly as shown in the UI and **always put a colon after it** — an ASCII colon `:` is recommended (a full-width "：" also works in this version, but without any colon it is just a mention and no work is assigned). With the "software development team" template the seat names are `Codex`, `CodeBuddy` and `DeepSeek-Harness`, e.g. `@Codex: create notes/today.md in the workspace and summarize this project in three sentences`.
+4. **Watch.** Look at the Now panel on the right: who is running, queued, stuck, or waiting for your approval or input. (Today the panel is read-only.) **"Stuck" does not mean the program is broken**: a run is marked stuck after 5 minutes without progress, and **time spent waiting for your approval counts as no progress** — when you see "stuck", go back to the conversation and check whether a request is waiting for you to allow it.
 5. **Check and decide.** Open the new or changed files in the workspace yourself and compare them with the output records to decide whether to wrap up or ask for more; you can also have another seat review. That is the full loop available in the browser today — assign, watch the Now panel, check the local files produced and decide whether to go another round.
+
+### When a seat is waiting for your approval (must read)
+
+The default approval mode is "Ask me": a seat stops and asks before sensitive operations (installing software, deleting files, changing files outside the workspace, uploading over the network, and so on). Today only on the CodeBuddy seat, some read-only / in-workspace read-write operations are auto-approved by policy and recorded in the audit log, so you will see "sometimes it just runs, sometimes it stops and waits" — that is not an error.
+
+- **Where to click:** the request appears **at the bottom of the conversation, just above the input box**, as a "XX requests approval" bar with "Reject" and "Allow once" buttons. The Now panel on the right **only shows a "N waiting for your approval" count and cannot approve anything** — you have to switch back to the conversation.
+- **If you don't click:** the wait limit is **30 minutes**. On timeout it is treated as a **rejection**: that run is aborted, it is not retried automatically, and the conversation records "the approval request expired"; the task may be left half-done and you will need to assign it again.
+- **When you see "stuck":** 5 minutes without progress marks it stuck, and waiting for approval counts. Go back to the conversation, find the "requests approval" bar and click — it continues from there.
+- **If you don't want to be interrupted:** you can switch the shield dropdown above the input box to "Full access" (UI wording: automatically approve operations within the seat's permission scope), but that means it no longer asks you item by item; this preference lives in the current browser only (localStorage), so a different browser, port or cleared cache goes back to "Ask me".
+- **Never put API keys or passwords in the task sentence.** Under "Ask me", operations involving credentials are never auto-approved by policy and will always stop and ask.
 
 **What the browser cannot do yet:** pending decision cards cannot be created, acknowledged or decided in the browser — they only work through local endpoints called by a tech-savvy friend; the Now panel only displays cards it receives. **Bottom line:** acknowledging only means "I saw it", not "it passed". Without a decision the stage will not dispatch its next round, but running tasks are not interrupted.
 
@@ -157,8 +184,9 @@ It is meant for non-programmers, but today's build is **not plug-and-play yet**:
 <details>
 <summary><strong>For the friend helping with setup: install commands, version requirements and API notes</strong> (non-programmers can skip)</summary>
 
-- **Node.js ≥ 22.12.0**.
+- **Node.js ≥ 22.12.0**, plus **git** (needed for `git clone`).
 - **Install and start**: run `npm start` in the repository root. It installs dependencies with `npm ci`, builds the UI and starts the server without Bun. Open the local URL shown in the terminal (default: `http://localhost:4317`).
+- **The first `npm ci` needs the network and takes a few minutes**: during that time only npm's own scrolling output is shown, with no progress hint, so a slow network looks stuck — that is normal; do not close the window or re-run it. On failure, follow the script's hint (registry, network, disk space) and run `npm start` again.
 - **Full build `npm run build` needs Bun separately**: it runs `tsc --noEmit && vite build && node scripts/build-standalone.mjs`; without `bun` installed the script prints an error and calls `process.exit(1)`. Normal development start doesn't need it.
 - **Do not use** upstream `npm install -g @kevinforge/orbit` / `orbit`: that is upstream Orbit (`b6ec17d` / v1.4.0) and does not include this version's 92 derivative commits.
 - **Seats and local tools**: for non-programmers, a "seat" is an AI helper; each seat binds one logged-in local tool (runtime). Install notes:
